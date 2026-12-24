@@ -510,7 +510,12 @@ begin
   end if;
   select floor into strict current_floor from ${schema}.head for share;
   select pos into current_pos from ${schema}.progress where name = target_group for update;
-  if not found then current_pos := 0; end if;
+  if not found then
+    if not exists(select 1 from ${schema}.consumers where group_name = target_group) then
+      raise exception using errcode='K2007', message='UNKNOWN_GROUP';
+    end if;
+    current_pos := 0;
+  end if;
   if current_pos >= current_floor then
     perform pg_catalog.set_config('k2.reset_from', current_pos::text, true);
     perform pg_catalog.set_config('k2.reset_to', current_pos::text, true);

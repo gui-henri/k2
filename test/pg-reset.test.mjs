@@ -165,6 +165,9 @@ class ResetSession extends EventEmitter {
       this.txGroup=targetGroup
       this.txLocked=true
       const hadRow=this.offsets.has(targetGroup)
+      if(!hadRow&&!this.allowedGroups.has(targetGroup)){
+        throw Object.assign(Error('UNKNOWN_GROUP PRIVATE_SECRET_DETAIL'),{code:'K2007'})
+      }
       const currentPos=hadRow?this.offsets.get(targetGroup):0n
       if(currentPos>=this.floor){
         this.txReset={
@@ -377,8 +380,11 @@ test('DDL de resetCursorToFloor e previewResetToFloor respeitam ordem de valida�
   assert(headLock.index<progLock.index,'head FOR SHARE deve preceder progress FOR UPDATE')
   assert.doesNotMatch(sql,/lock\s+table\s+"k2_order\.created"\.consumers\s+in\s+share\s+mode\s*;/i,
     'resetCursorToFloor não deve travar consumers em SHARE mode')
-  assert.match(sql,/if\s+not\s+found\s+then\s+current_pos\s*:=\s*0\s*;/i,
-    'grupo ausente em progress deve ser tratado como current_pos := 0')
+  const notFoundBlock=sql.match(
+    /if\s+not\s+found\s+then\s+if\s+not\s+exists\s*\(\s*select\s+1\s+from\s+"k2_order\.created"\.consumers\s+where\s+group_name\s*=\s*target_group\s*\)\s+then\s+raise\s+exception\s+using\s+errcode\s*=\s*'K2007'\s*,\s*message\s*=\s*'UNKNOWN_GROUP'\s*;\s*end\s+if\s*;\s*current_pos\s*:=\s*0\s*;\s*end\s+if\s*;/i
+  )
+  assert(notFoundBlock,
+    'bloco if not found deve exigir existência em consumers (errcode=\'K2007\', message=\'UNKNOWN_GROUP\') antes de current_pos := 0;')
 
   // 4. Caminho idempotente: current_pos >= current_floor -> set_config k2.reset_done='false', skipped='0', return.
   const idempBranch=sql.match(/if\s+current_pos\s*>=\s*current_floor\s+then([\s\S]*?)end\s+if\s*;/i)
@@ -684,6 +690,7 @@ test('mapeamento completo de erros em resetToFloor, reset_done inválido e inval
   const cases=[
     ['reset','K2003','CONTRACT_MISMATCH'],
     ['reset','K2006','GROUP_BUSY'],
+    ['reset','K2007','UNKNOWN_GROUP'],
     ['reset','42501','PERMISSION_DENIED'],
     ['reset','3F000','NOT_INSTALLED'],
     ['reset','XX000','RESET_FAILED'],
@@ -731,4 +738,52 @@ test('mapeamento completo de erros em resetToFloor, reset_done inválido e inval
   broken.fail=null
   broken.failRollback=false
   await assert.rejects(brokenApp.resetToFloor(source,'billing'),{code:'SESSION_LOST'})
+})
+
+test('grupo desconhecido/typo (bililng) com floor > 0 ou floor === 0 falha fechado com UNKNOWN_GROUP sem criar progress nem resets e sem vazar detalhes',async()=>{
+  const noLeak=err=>err.code==='UNKNOWN_GROUP'
+    &&!String(err.message).includes('PRIVATE_SECRET_DETAIL')
+    &&!JSON.stringify(err).includes('PRIVATE_SECRET_DETAIL')
+
+  for(const floor of [5n,0n]){
+    const c=new ResetSession({
+      floor,
+      latest:floor>0n?floor+2n:2n,
+      offsets:new Map([['billing',2n]]),
+      allowedGroups:['billing']
+    })
+    await assert.rejects(postgres(c).resetToFloor(source,'bililng'),noLeak,
+      `grupo desconhecido 'bililng' com floor=${floor} deve falhar com UNKNOWN_GROUP sem vazar detalhes`)
+    assert.equal(c.log[0],'BEGIN')
+    assert.equal(c.log.at(-1),'ROLLBACK')
+    assert(!c.log.includes('COMMIT'))
+    assert.equal(c.offsets.has('bililng'),false,'não pode criar linha fantasma em progress para grupo desconhecido')
+    assert.equal(c.offsets.get('billing'),2n,'não pode alterar grupo existente')
+    assert.equal(c.resets.length,0,'não pode gravar auditoria falsa em resets para grupo desconhecido')
+  }
+})
+
+test('modo papel único: grupo presente em progress e ausente de consumers ainda executa resetToFloor normalmente',async()=>{
+  const c=new ResetSession({
+    events:[{pos:6,payload:ok}],
+    floor:5n,
+    latest:6n,
+    offsets:new Map([['billing',2n]]),
+    allowedGroups:[]
+  })
+  const app=postgres(c)
+
+  const res=await okRun(app.resetToFloor(source,'billing'),'resetToFloor papel único (em progress, fora de consumers)')
+  assert.deepEqual(res,{group:'billing',fromPos:'2',toPos:'5',skipped:'3',reset:true})
+  assert.deepEqual(c.log,['BEGIN','reset','reset_result','COMMIT'])
+  assert.equal(c.offsets.get('billing'),5n)
+  assert.equal(c.resets.length,1)
+  assert.equal(c.resets[0].grp,'billing')
+  assert.equal(c.resets[0].from_pos,'2')
+  assert.equal(c.resets[0].to_pos,'5')
+  assert.equal(c.resets[0].skipped,'3')
+
+  const second=await okRun(app.resetToFloor(source,'billing'),'segunda chamada idempotente em papel único')
+  assert.deepEqual(second,{group:'billing',fromPos:'5',toPos:'5',skipped:'0',reset:false})
+  assert.equal(c.resets.length,1)
 })

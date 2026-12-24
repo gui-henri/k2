@@ -323,6 +323,7 @@ export function postgres(db:Client){
       if(fallback==='RESET_FAILED'){
         if(code==='K2003')throw fail('CONTRACT_MISMATCH')
         if(code==='K2006')throw fail('GROUP_BUSY')
+        if(code==='K2007')throw fail('UNKNOWN_GROUP')
       }
       if(code==='3F000'||code==='42P01')
         throw fail('NOT_INSTALLED')

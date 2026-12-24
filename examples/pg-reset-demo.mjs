@@ -149,6 +149,11 @@ async function main() {
     log({groupBusyVerified: true})
 
     stage = 'reset_and_audit'
+    await assert.rejects(ownerApp.resetToFloor(ordersSource, 'bililng'), {code: 'UNKNOWN_GROUP'})
+    const ghostCheck = await ownerConn.query(
+      "select (select count(*) from \"k2_order.created\".progress where name = 'bililng')::text as p, (select count(*) from \"k2_order.created\".resets where grp = 'bililng')::text as r"
+    )
+    assert.deepEqual(ghostCheck.rows[0], {p: '0', r: '0'})
     assert.deepEqual(await ownerApp.resetToFloor(ordersSource, 'billing'), {
       group: 'billing', fromPos: '2', toPos: '4', skipped: '2', reset: true
     })

@@ -116,12 +116,14 @@ for (const [file,from,to,label] of [
   ["pg-migration.mts","skipped bigint not null check(skipped=to_pos-from_pos)","skipped bigint not null check(skipped>=0)","omitir check skipped=to_pos-from_pos em resets"],
   ["pg-migration.mts","if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(lock_key, 0)) then","if false then","omitir advisory lock em resetCursorToFloor"],
   ["pg-migration.mts","pg_catalog.hashtextextended(lock_key, 0)","pg_catalog.hashtextextended(lock_key, 1)","desalinhar chave do advisory lock em resetCursorToFloor"],
+  ["pg-migration.mts","if not exists(select 1 from ${schema}.consumers where group_name = target_group) then","if false then","aceitar grupo desconhecido (typo) em resetCursorToFloor"],
   ["pg-migration.mts","select floor into strict current_floor from ${schema}.head for share;","select floor into strict current_floor from ${schema}.head;","omitir FOR SHARE em head no resetCursorToFloor"],
   ["pg-migration.mts","if current_pos >= current_floor then","if current_pos > current_floor then","gravar salto falso quando pos===floor em resetCursorToFloor"],
   ["pg-migration.mts","where ${schema}.progress.pos < excluded.pos;","where true;","permitir retrocesso de cursor em resetCursorToFloor"],
   ["pg-migration.mts","if updated_rows <> 1 then\n    raise exception using errcode='K2006', message='GROUP_BUSY';","if false then\n    raise exception using errcode='K2006', message='GROUP_BUSY';","omitir checagem updated_rows em resetCursorToFloor"],
   ["pg-migration.mts","insert into ${schema}.resets(grp, from_pos, to_pos, skipped)\n    values (target_group, current_pos, current_floor, skipped_count);","","omitir registro de auditoria em resets no resetCursorToFloor"],
   ["postgres.mts","if(code==='K2006')throw fail('GROUP_BUSY')","if(false)throw fail('GROUP_BUSY')","ocultar GROUP_BUSY em resetToFloor"],
+  ["postgres.mts","if(code==='K2007')throw fail('UNKNOWN_GROUP')","if(false)throw fail('UNKNOWN_GROUP')","ocultar UNKNOWN_GROUP em resetToFloor"],
   ["postgres.mts","if(r?.reset_done!=='true'&&r?.reset_done!=='false')throw fail('RESET_FAILED')","if(false)throw fail('RESET_FAILED')","aceitar reset_done inválido em resetToFloor"],
   ["postgres.mts","reset:r.reset_done==='true'","reset:true","forçar reset:true no retorno idempotente"],
   ["postgres.mts","await query('COMMIT',[],'RESET_UNKNOWN')","await query('COMMIT',[],'RESET_FAILED')","ocultar RESET_UNKNOWN em falha de COMMIT do reset"],
@@ -217,7 +219,7 @@ for (const [file,from,to,label] of [
       file==='journal.mjs' ? ['--test-name-pattern=confirma negócio'] :
       file === 'lab/store.mjs' ? ['--test-name-pattern=gravações|limita|cursores'] :
       file === 'lab/worker.mjs' ? ['--test-name-pattern=resposta perdida'] : [];
-    const resetPg = file==='postgres.mts' && /K2006|reset_done|RESET_UNKNOWN|previewResetToFloor|resetToFloor/.test(from);
+    const resetPg = file==='postgres.mts' && /K2006|K2007|reset_done|RESET_UNKNOWN|previewResetToFloor|resetToFloor/.test(from);
     const retGapPg = file==='postgres.mts' && /RETENTION_GAP|BigInt\(floor\)/.test(from);
     const retPg = file==='postgres.mts' && /r\.id!==null|order by e\.pos|k2:retention/.test(from);
     const isoPg = file==='postgres.mts' && /PERMISSION_DENIED|USAGE|accessFresh|\.contract/.test(from);

@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "module": "NodeNext",
+    "target": "ES2023",
+    "types": []
+  },
+  "files": [
+    "pg-types.mts",
+    "examples/orders.mts"
+  ]
+}

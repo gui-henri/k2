@@ -1,0 +1,10 @@
+{
+  "topic":"pedido.pago.v1",
+  "owner":"pagamentos",
+  "before":{"pedido":"string","centavos":"number"},
+  "after":{"pedido":"string","centavos":"string"},
+  "consumers":{
+    "estoque":{"pedido":"string"},
+    "financeiro":{"pedido":"string","centavos":"number"}
+  }
+}

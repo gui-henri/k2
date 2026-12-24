@@ -1,0 +1,113 @@
+# Primeiro evento com PostgreSQL
+
+Este MVP captura INSERTs novos em uma tabela existente e entrega uma cópia dos campos declarados para cada grupo. A aplicação que escreve continua usando SQL. A instalação ocorre uma vez por tópico. Comece em um banco descartável, com um único papel de banco para aplicar, inserir e consumir.
+
+## Ver a migração sem banco
+
+Com Node 24.7 ou superior, na pasta extraída, execute
+
+```sh
+npm run pg:preview
+```
+
+O comando exibe o SQL de instalação da fonte definida em examples/orders.mts. Não abre conexão. O SDK utiliza apenas o cliente pg que você fornecer. Não há pacote publicado.
+
+## Testar a primeira falha
+
+No host de teste, preserve as variáveis PGHOST, PGPORT, PGUSER, PGDATABASE e PGPASSWORD já usadas nos benchmarks. Se pg 8 ainda não estiver disponível na pasta, instale-o localmente.
+
+```sh
+npm install --no-save pg@8
+npm run pg:demo
+```
+
+Somente a demonstração precisa da permissão CREATEDB. Ela usa o banco de entrada para conferir a conexão e solicitar uma base nova k2_demo_..., que fica preservada. As tabelas e triggers são criadas nessa base nova. A demonstração usa exclusivamente dados sintéticos. Não exige replicação lógica.
+
+Confira as saídas JSON que a demonstração deve produzir.
+
+1. database indica o nome exato da base nova.
+2. rollback, captured e privateColumnExcluded conferem que a transação cancelada não gerou evento e a coluna secret ficou fora do histórico.
+3. HANDLER_FAILED indica uma falha simulada logo depois de gravar o recibo. Um evento deve continuar pendente.
+4. recovered indica que uma nova conexão recebeu o mesmo ID. O exemplo usa uma chave única no destino para manter um recibo após duas tentativas.
+5. verified indica que a auditoria leu o histórico e recebeu uma segunda inserção. O financeiro alcançou esse evento de forma independente.
+
+Se aparecer stopped, a execução falhou na etapa stage. Guarde o código e a etapa, sem enviar credenciais. A demonstração não remove o banco em caso de falha.
+
+## Experimentar com dois terminais
+
+No terminal do worker, mantenha as outras variáveis e troque PGDATABASE pelo nome retornado na primeira linha da demo.
+
+```sh
+export PGDATABASE=k2_demo_SUBSTITUA_PELO_NOME_GERADO
+npm run pg:status
+npm run pg:listen
+```
+
+No PowerShell a atribuição equivalente é `$env:PGDATABASE = 'k2_demo_...'`. O exemplo de listener e status aceita apenas nomes de bases do formato gerado pela demo.
+
+No outro terminal, conecte um cliente SQL ao mesmo banco novo e insira um pedido com um ID ainda livre.
+
+```sql
+INSERT INTO public.orders (id, paid, secret)
+VALUES (103, true, 'synthetic');
+```
+
+O primeiro terminal deve indicar um pedido pago no evento 3. Encerre com Ctrl+C, confirme o status e experimente inserir outro pedido com o listener desligado. Ao voltar ele deve retomar do último ACK. O grupo billing permanece independente de audit.
+
+## Integrar em uma aplicação TypeScript
+
+O exemplo abaixo pressupõe uma tabela public.orders com id integer NOT NULL e paid boolean NOT NULL. Os arquivos locais necessários são postgres.mts, pg-migration.mts, kit.mts e, para checagem estática, engine.d.mts. Use a configuração TypeScript do projeto para importações .mts e um cliente pg 8 conectado e dedicado. Tipos do pg podem ser instalados com @types/pg caso o projeto precise deles.
+
+```ts
+import { Client } from 'pg'
+import { event, onInsert, postgres } from './postgres.mts'
+
+const created = onInsert('orders', event('order.created', 'sales', {
+  id: 'number',
+  paid: 'boolean'
+}))
+
+const client = new Client({ connectionTimeoutMillis: 5000 })
+client.on('error', () => console.error('Conexão PostgreSQL interrompida'))
+await client.connect()
+const app = postgres(client)
+const stop = new AbortController()
+process.once('SIGINT', () => stop.abort())
+
+try {
+  await app.apply(created)
+  await app.listen(created, 'audit', async (order, eventId) => {
+    if (order.paid) console.log('Pagamento registrado no evento', eventId)
+  }, {signal: stop.signal})
+} finally {
+  await client.end()
+}
+```
+
+Em uma aplicação com múltiplos processos, faça apply em uma etapa separada antes de ativar os workers. A instalação cria um schema por tópico, com o ponto literal no nome, quatro tabelas e uma função. Uma trigger de restrição na tabela de negócio captura cada nova linha. Uma segunda aplicação da mesma definição verifica a assinatura e a presença dos principais objetos. Mudanças de contrato exigem planejamento de migração. A prévia exportada por preview(created) permite inspecionar o DDL. Não há backfill, atualização automática ou remoção de objetos.
+
+| Operação | Comportamento |
+|---|---|
+| app.consume(created, grupo, handler) | Tenta um evento. Retorna true após ACK, false se não havia trabalho ou se foi cancelada antes do processamento |
+| app.listen(created, grupo, handler, opções) | Registra LISTEN, drena o histórico em lotes de até 100, aguarda avisos e confere o banco a cada 5 s em repouso |
+| app.status(created, grupo) | Retorna position, latest e pending em strings decimais. Um grupo novo começa na posição zero |
+| Opções | attempts de 1 a 10, padrão 3. delayMs de 0 a 60000, padrão 25. signal aceita AbortSignal |
+
+## Garantias e limites
+
+- O produtor, o instalador e os consumidores do MVP devem usar o mesmo papel de banco em uma base de laboratório. A função usa os direitos do produtor. Um papel sem acesso às tabelas internas pode fazer o COMMIT do próprio pedido falhar. Não aplique direto em tabelas compartilhadas ou de produção. Não conceda acesso amplo para contornar esse limite.
+- Suporte inicial a tabelas permanentes comuns de public. Campos planos NOT NULL, de 1 a 50. number aceita smallint e integer, string aceita text e varchar, boolean aceita boolean. Identificadores minúsculos iniciados por letra, com dígitos ou sublinhado. Tópicos de até 48 caracteres aceitam segmentos separados por ponto. Use nomes públicos para tópico, proprietário e grupo.
+- A posição é decimal, única apenas dentro do tópico na mesma instalação. Use tópico e posição como chave de deduplicação. Entrega pelo menos uma vez. Se o processo cair antes do ACK, eventos já processados podem voltar. Efeitos externos precisam de idempotência própria.
+- O listener processa em ordem e confirma o prefixo concluído. Se o handler esgotar as tentativas, ele rejeita com HANDLER_FAILED, eventId e attempts. O evento com falha permanece pendente. Corrija a causa e reinicie o listener. Cancelar deixa a tentativa em andamento terminar. O SDK não interrompe código de negócio travado.
+- Use uma conexão dedicada, ociosa e fora de transação por listener, sem pool em modo de transação. Não execute SQL do handler nessa conexão. Para consultar status em paralelo use outra conexão. Só um worker por tópico e grupo. A trava é de sessão. Ao perder a sessão pode haver sobreposição temporária de efeitos. Não há reconexão automática. Feche o cliente no finally e reconecte para retomar.
+- O histórico cresce sem limpeza automática. Não há partições, edição de cursor, captura de UPDATE ou DELETE, grupos com múltiplos workers ativos ou suporte a operações em massa. A trigger é diferida por linha e pode encarecer commits concorrentes. SET CONSTRAINTS pode adiantar a execução. Uma falha na captura desfaz a transação produtora.
+
+| Código | Ação |
+|---|---|
+| INVALID_TABLE ou INVALID_COLUMNS | Conferir nome, tipos e NOT NULL antes de aplicar |
+| CONTRACT_MISMATCH | Conferir assinatura e objetos existentes. Não sobrescrever o schema |
+| CLIENT_BUSY ou GROUP_BUSY | Usar outra conexão para outra operação ou encerrar o worker anterior do grupo |
+| SESSION_LOST, ACK_UNKNOWN ou INSTALL_UNKNOWN | Encerrar a conexão e conferir estado com nova sessão. Um ACK ou instalação pode ter sido efetivado |
+| CURSOR_CONFLICT, CURSOR_GAP ou INVALID_PAYLOAD | Parar o grupo e investigar histórico e contrato. Não pular registros |
+
+Em desenvolvimento, execute node --test test/postgres.test.mjs test/pg-migration.test.mjs para os testes locais. Usam uma sessão simulada e inspeção do SQL. O roteiro pg:demo realiza o teste com PostgreSQL real.

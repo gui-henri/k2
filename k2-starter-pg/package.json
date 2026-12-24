@@ -1,0 +1,16 @@
+{
+  "name": "k2-starter-pg",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.7"
+  },
+  "scripts": {
+    "pg:preview": "node examples/orders.mjs preview",
+    "pg:demo": "node examples/pg-demo.mjs --create",
+    "pg:status": "node examples/orders.mjs status",
+    "pg:listen": "node examples/orders.mjs listen",
+    "test": "node --test test/*.test.mjs",
+    "types": "tsc -p tsconfig.json"
+  }
+}

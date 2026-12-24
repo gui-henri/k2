@@ -1,0 +1,8 @@
+{
+  "topic": "pedido.pago",
+  "owner": "pagamentos",
+  "subscribers": [
+    "financeiro",
+    "estoque"
+  ]
+}

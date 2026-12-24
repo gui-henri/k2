@@ -1,0 +1,1 @@
+{"compilerOptions":{"module":"NodeNext","target":"ES2023","strict":true,"types":[],"declaration":true,"outDir":"dist","rootDir":"src","noEmitOnError":true},"files":["src/index.mts"]}

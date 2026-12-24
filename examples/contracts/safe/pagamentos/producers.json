@@ -1,0 +1,26 @@
+[
+  {
+    "version": 1,
+    "fields": {
+      "pedido": "string",
+      "amount": "BRL.cent"
+    },
+    "sample": {
+      "pedido": "p1",
+      "amount": 4200
+    }
+  },
+  {
+    "version": 2,
+    "fields": {
+      "pedido": "string",
+      "amount": "BRL.cent",
+      "amountReais": "BRL.real"
+    },
+    "sample": {
+      "pedido": "p1",
+      "amount": 4200,
+      "amountReais": 42
+    }
+  }
+]

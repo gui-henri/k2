@@ -1,0 +1,23 @@
+syntax = "proto3";
+package kafka2.v1;
+option go_package = "kafka2/broker/pb";
+
+// v1 binds one log to each listener. Offsets start at one.
+message Request {
+  uint64 request_id = 1;
+  oneof operation {
+    Publish publish = 2;
+    Fetch fetch = 3;
+    Batch batch = 4;
+  }
+}
+message Publish { bytes payload = 1; }
+message Batch { repeated bytes payloads = 1; }
+message Fetch { uint64 offset = 1; }
+message Response {
+  uint64 request_id = 1;
+  string code = 2;
+  uint64 offset = 3;
+  bytes payload = 4;
+  uint32 count = 5;
+}

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "topic": "pedido.pago.v1",
+  "group": "financeiro",
+  "eventId": 7,
+  "cursor": 4,
+  "pedido": "p1",
+  "centavos": 4200
+}

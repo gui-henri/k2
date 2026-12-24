@@ -1,0 +1,22 @@
+[
+  {
+    "team": "financeiro",
+    "version": 1,
+    "fields": {
+      "amount": "BRL.cent"
+    },
+    "expected": {
+      "amount": 4200
+    }
+  },
+  {
+    "team": "estoque",
+    "version": 1,
+    "fields": {
+      "pedido": "string"
+    },
+    "expected": {
+      "pedido": "p1"
+    }
+  }
+]

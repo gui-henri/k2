@@ -1,0 +1,20 @@
+{
+  "name": "kafka2-lab",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24.7"},
+  "scripts": {
+    "demo": "node demo.mjs",
+    "teams": "node scripts/teams.mjs",
+    "pg:preview": "node examples/orders.mjs preview",
+    "pg:demo": "node examples/pg-demo.mjs --create",
+    "pg:isolation": "node examples/pg-isolation-demo.mjs --create",
+    "pg:evolve": "node examples/pg-evolution-demo.mjs --create",
+    "pg:retention": "node examples/pg-retention-demo.mjs --create",
+    "pg:status": "node examples/orders.mjs status",
+    "pg:listen": "node examples/orders.mjs listen",
+    "test": "node --test test/*.test.mjs",
+    "check": "node scripts/check.mjs",
+    "types": "tsc -p tsconfig.json"
+  }
+}

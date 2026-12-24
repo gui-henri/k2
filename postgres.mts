@@ -1,6 +1,13 @@
 import {event as define} from './kit.mts'
-import {evolution,grantConsumer,migration,pruneEvents,publicSignature,revokeConsumer,signature,type PruneOptions} from './pg-migration.mts'
+import {evolution,grantConsumer,migration,pruneEvents,publicSignature,resetCursorToFloor,revokeConsumer,signature,type PruneOptions} from './pg-migration.mts'
 export type {PruneOptions}
+export type ResetResult = {
+  readonly group:string
+  readonly fromPos:string
+  readonly toPos:string
+  readonly skipped:string
+  readonly reset:boolean
+}
 
 type Fields=Record<string,'string'|'number'|'boolean'>
 export function event<const F extends Fields>(topic:string,owner:string,fields:F){
@@ -66,6 +73,11 @@ export function previewEvolve(s:Source){
 export function previewPrune(s:Source,options?:PruneOptions){
   if(!sources.has(s))throw fail('INVALID_SOURCE')
   return 'BEGIN;\n'+pruneEvents(s,options)+'\nCOMMIT;'
+}
+export function previewResetToFloor(s:Source,group:string){
+  if(!sources.has(s))throw fail('INVALID_SOURCE')
+  groupName(group)
+  return 'BEGIN;\n'+resetCursorToFloor(s,group)+'\nCOMMIT;'
 }
 const reservedRoles=new Set(['public','current_user','session_user','current_role','none'])
 function roleName(role:string){
@@ -308,6 +320,10 @@ export function postgres(db:Client){
       if(fallback==='PRUNE_FAILED'){
         if(code==='K2003')throw fail('CONTRACT_MISMATCH')
       }
+      if(fallback==='RESET_FAILED'){
+        if(code==='K2003')throw fail('CONTRACT_MISMATCH')
+        if(code==='K2006')throw fail('GROUP_BUSY')
+      }
       if(code==='3F000'||code==='42P01')
         throw fail('NOT_INSTALLED')
       throw fail(fallback)
@@ -400,6 +416,35 @@ export function postgres(db:Client){
           latest:decimal(r?.latest),retained:decimal(r?.retained)
         }
         await query('COMMIT',[],'PRUNE_UNKNOWN')
+        return result
+      }catch(e){
+        try{await query('ROLLBACK')}catch{invalid.add(db)}
+        throw e
+      }
+    })
+  }
+  async function resetToFloor(s:Source,group:string):Promise<ResetResult>{
+    if(!sources.has(s))throw fail('INVALID_SOURCE')
+    groupName(group)
+    const sql=resetCursorToFloor(s,group)
+    return session(s,async()=>{
+      await query('BEGIN')
+      try{
+        await query('/* k2:reset */ '+sql,[],'RESET_FAILED')
+        const [r]=await query(`/* k2:reset_result */ select
+          nullif(pg_catalog.current_setting('k2.reset_from',true),'') as from_pos,
+          nullif(pg_catalog.current_setting('k2.reset_to',true),'') as to_pos,
+          nullif(pg_catalog.current_setting('k2.reset_skipped',true),'') as skipped,
+          nullif(pg_catalog.current_setting('k2.reset_done',true),'') as reset_done`,[],'RESET_FAILED')
+        if(r?.reset_done!=='true'&&r?.reset_done!=='false')throw fail('RESET_FAILED')
+        const result:ResetResult={
+          group,
+          fromPos:decimal(r.from_pos),
+          toPos:decimal(r.to_pos),
+          skipped:decimal(r.skipped),
+          reset:r.reset_done==='true'
+        }
+        await query('COMMIT',[],'RESET_UNKNOWN')
         return result
       }catch(e){
         try{await query('ROLLBACK')}catch{invalid.add(db)}
@@ -559,7 +604,7 @@ export function postgres(db:Client){
       }
     })
   }
-  return Object.freeze({apply,evolve,grant,revoke,prune,retention,status,
+  return Object.freeze({apply,evolve,grant,revoke,prune,resetToFloor,retention,status,
     consume<S extends Contract>(s:S,group:string,handler:Handler<S>,options:Options={}){
       return run(s,group,handler,false,options)
     },

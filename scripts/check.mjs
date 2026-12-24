@@ -37,7 +37,7 @@ console.log('TypeScript', ts.version, 'OK');
 for (const file of ['engine.mjs','kit.mts','demo.mjs','impact.mjs','scripts/impact.mjs','replay.mjs','scripts/replay.mjs',
   'contracts.mjs','scripts/contracts.mjs','examples/contracts/safe/pagamentos/publish.mjs',
   'examples/recovery.mjs','scripts/recovery.mjs','scripts/verify-recovery.mjs','scripts/pilot.mjs','examples/pilot.mjs',
-  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
+  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
   const src = ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);
   function lint(n) {
     if (file.endsWith('replay.mjs') || file.endsWith('recovery.mjs')) {
@@ -109,6 +109,24 @@ for (const [file,from,to,label] of [
   ["pg-migration.mts","if safe_limit is null then\n    return;\n  end if;","","apagar eventos sem nenhum consumidor no prune seguro"],
   ["pg-migration.mts","update ${schema}.head set floor = candidate;","","omitir atualização de head.floor no prune"],
   ["pg-migration.mts","const forceNotify = force ? `\\n  perform pg_catalog.pg_notify('${channel}','');` : ''","const forceNotify = ''","omitir pg_notify no prune forçado"],
+  ["pg-migration.mts","raise exception using errcode='42501', message='PERMISSION_DENIED';","raise exception using errcode='K2003', message='SOURCE_CONFLICT';","mascarar não-dono como K2003 em ownerPermissionCheck"],
+  ["pg-migration.mts","and c.relname in ('meta','head','events','progress','consumers','resets'))<>6","and c.relname in ('meta','head','events','progress','consumers','resets'))<>5","ignorar tabela resets ausente em sixTablesCheck"],
+  ["pg-migration.mts","and a.attnum>0 and not a.attisdropped and a.attnotnull and (","and a.attnum>0 and not a.attisdropped and (","aceitar colunas anuláveis em resetsColumnsCheck"],
+  ["pg-migration.mts","to_pos bigint not null check(to_pos>from_pos)","to_pos bigint not null check(to_pos>=from_pos)","permitir salto nulo em resets"],
+  ["pg-migration.mts","skipped bigint not null check(skipped=to_pos-from_pos)","skipped bigint not null check(skipped>=0)","omitir check skipped=to_pos-from_pos em resets"],
+  ["pg-migration.mts","if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(lock_key, 0)) then","if false then","omitir advisory lock em resetCursorToFloor"],
+  ["pg-migration.mts","pg_catalog.hashtextextended(lock_key, 0)","pg_catalog.hashtextextended(lock_key, 1)","desalinhar chave do advisory lock em resetCursorToFloor"],
+  ["pg-migration.mts","select floor into strict current_floor from ${schema}.head for share;","select floor into strict current_floor from ${schema}.head;","omitir FOR SHARE em head no resetCursorToFloor"],
+  ["pg-migration.mts","if current_pos >= current_floor then","if current_pos > current_floor then","gravar salto falso quando pos===floor em resetCursorToFloor"],
+  ["pg-migration.mts","where ${schema}.progress.pos < excluded.pos;","where true;","permitir retrocesso de cursor em resetCursorToFloor"],
+  ["pg-migration.mts","if updated_rows <> 1 then\n    raise exception using errcode='K2006', message='GROUP_BUSY';","if false then\n    raise exception using errcode='K2006', message='GROUP_BUSY';","omitir checagem updated_rows em resetCursorToFloor"],
+  ["pg-migration.mts","insert into ${schema}.resets(grp, from_pos, to_pos, skipped)\n    values (target_group, current_pos, current_floor, skipped_count);","","omitir registro de auditoria em resets no resetCursorToFloor"],
+  ["postgres.mts","if(code==='K2006')throw fail('GROUP_BUSY')","if(false)throw fail('GROUP_BUSY')","ocultar GROUP_BUSY em resetToFloor"],
+  ["postgres.mts","if(r?.reset_done!=='true'&&r?.reset_done!=='false')throw fail('RESET_FAILED')","if(false)throw fail('RESET_FAILED')","aceitar reset_done inválido em resetToFloor"],
+  ["postgres.mts","reset:r.reset_done==='true'","reset:true","forçar reset:true no retorno idempotente"],
+  ["postgres.mts","await query('COMMIT',[],'RESET_UNKNOWN')","await query('COMMIT',[],'RESET_FAILED')","ocultar RESET_UNKNOWN em falha de COMMIT do reset"],
+  ["postgres.mts","await query('COMMIT',[],'RESET_UNKNOWN')\n        return result\n      }catch(e){\n        try{await query('ROLLBACK')}catch{invalid.add(db)}","await query('COMMIT',[],'RESET_UNKNOWN')\n        return result\n      }catch(e){\n        try{await query('ROLLBACK')}catch{}","omitir invalidação de sessão em falha de ROLLBACK do reset"],
+  ["postgres.mts","async function resetToFloor(s:Source,group:string):Promise<ResetResult>{\n    if(!sources.has(s))throw fail('INVALID_SOURCE')\n    groupName(group)","async function resetToFloor(s:Source,group:string):Promise<ResetResult>{\n    groupName(group)","omitir sources.has em resetToFloor"],
   ["postgres.mts","if(!Object.hasOwn(parsed.fields,field)||parsed.fields[field]!==kind)throw fail('CONTRACT_MISMATCH')","if(false)throw fail('CONTRACT_MISMATCH')","aceitar contrato entre equipes divergente"],
   ["postgres.mts","if(BigInt(position)<BigInt(floor))throw fail('RETENTION_GAP',{topic:s.topic,group,position,floor})","if(false)throw fail('RETENTION_GAP',{topic:s.topic,group,position,floor})","ocultar RETENTION_GAP na leitura PG"],
   ["postgres.mts","BigInt(position)<BigInt(floor)","position<floor","comparar position e floor lexicograficamente em vez de BigInt"],
@@ -199,16 +217,18 @@ for (const [file,from,to,label] of [
       file==='journal.mjs' ? ['--test-name-pattern=confirma negócio'] :
       file === 'lab/store.mjs' ? ['--test-name-pattern=gravações|limita|cursores'] :
       file === 'lab/worker.mjs' ? ['--test-name-pattern=resposta perdida'] : [];
+    const resetPg = file==='postgres.mts' && /K2006|reset_done|RESET_UNKNOWN|previewResetToFloor|resetToFloor/.test(from);
     const retGapPg = file==='postgres.mts' && /RETENTION_GAP|BigInt\(floor\)/.test(from);
     const retPg = file==='postgres.mts' && /r\.id!==null|order by e\.pos|k2:retention/.test(from);
     const isoPg = file==='postgres.mts' && /PERMISSION_DENIED|USAGE|accessFresh|\.contract/.test(from);
     const evoPg = file==='postgres.mts' && /producerFields|isFinite|projected\[key\]|confirmSource|current\.table|K2005|nxt\.fields|currentUnits|currentSample|cur\.fields/.test(from);
-    const testFiles = retGapPg ? ['test/pg-retention-regressions.test.mjs']
+    const testFiles = resetPg ? ['test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
+      : retGapPg ? ['test/pg-retention-regressions.test.mjs']
       : retPg ? ['test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs']
       : evoPg ? ['test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs']
       : isoPg ? ['test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs']
       : file==='postgres.mts' ? ['test/postgres.test.mjs','test/pg-evolution.test.mjs']
-      : file==='pg-migration.mts' ? ['test/pg-migration.test.mjs','test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs']
+      : file==='pg-migration.mts' ? ['test/pg-migration.test.mjs','test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs','test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
       : ['test/'+target+'.test.mjs'];
     const mutant = run([...args.slice(0,-1),...filter,...testFiles],dir);
     const failures = mutant.stdout.split(/^not ok \d+ - /m).slice(1);

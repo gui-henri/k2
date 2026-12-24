@@ -118,6 +118,30 @@ function sourceParts(input:Source){
   return {...snap,table,fields,checks,projection}
 }
 
+function ownerPermissionCheck(channel:string){
+  return `if not exists(select from pg_namespace where nspname='${channel}' and pg_get_userbyid(nspowner)=current_user) then
+    raise exception using errcode='42501', message='PERMISSION_DENIED';
+  end if;`
+}
+
+function sixTablesCheck(channel:string){
+  return `(select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='${channel}' and c.relkind='r' and c.relowner=n.nspowner
+        and c.relname in ('meta','head','events','progress','consumers','resets'))<>6`
+}
+
+function resetsColumnsCheck(channel:string){
+  return `(select count(*) from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='${channel}' and c.relname='resets' and a.attnum>0 and not a.attisdropped and a.attnotnull and (
+        (a.attname='grp' and a.atttypid='pg_catalog.text'::regtype) or
+        (a.attname='from_pos' and a.atttypid='pg_catalog.int8'::regtype) or
+        (a.attname='to_pos' and a.atttypid='pg_catalog.int8'::regtype) or
+        (a.attname='skipped' and a.atttypid='pg_catalog.int8'::regtype) or
+        (a.attname='reset_at' and a.atttypid='pg_catalog.timestamptz'::regtype) or
+        (a.attname='reset_by' and a.atttypid='pg_catalog.name'::regtype)
+      ))<>6`
+}
+
 // Execute in a dedicated transaction. The owner label is arbitrary text and
 // must never participate directly in either SQL or PL/pgSQL quoting.
 export function migration(input:Source):string {
@@ -140,6 +164,7 @@ begin
   end if;
 
   if exists(select from pg_namespace where nspname='${channel}') then
+    ${ownerPermissionCheck(channel)}
     if not exists(
       select from pg_namespace n
         join pg_proc p on p.pronamespace=n.oid
@@ -149,9 +174,7 @@ begin
         and coalesce(p.proconfig,array[]::text[]) @> array['search_path=pg_catalog']
         and t.tgrelid=target and t.tgname='${channel}' and t.tgenabled in ('O','A')
         and t.tgdeferrable and t.tginitdeferred and t.tgtype=5
-    ) or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
-      where n.nspname='${channel}' and c.relkind='r' and c.relowner=n.nspowner
-        and c.relname in ('meta','head','events','progress','consumers'))<>5
+    ) or ${sixTablesCheck(channel)}
       or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='${channel}' and c.relkind='r' and c.relrowsecurity
         and c.relname in ('progress','consumers'))<>2
@@ -161,7 +184,8 @@ begin
         and coalesce(c.reloptions,array[]::text[]) @> array['security_invoker=false'])
       or not exists(select from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='${channel}' and c.relname='head' and a.attname='floor'
-        and a.atttypid='pg_catalog.int8'::regtype and a.attnotnull and not a.attisdropped) then
+        and a.atttypid='pg_catalog.int8'::regtype and a.attnotnull and not a.attisdropped)
+      or ${resetsColumnsCheck(channel)} then
       raise exception using errcode='K2003', message='SOURCE_CONFLICT';
     end if;
     if (select signature from ${schema}.meta) is distinct from expected then
@@ -186,6 +210,16 @@ begin
   create table ${schema}.events(pos bigint primary key check(pos>0),payload jsonb not null);
   create table ${schema}.progress(name text primary key,pos bigint not null default 0 check(pos>=0));
   create table ${schema}.consumers(group_name text not null,role_name name not null,primary key(group_name,role_name));
+  create table ${schema}.resets(
+    id bigint generated always as identity primary key,
+    grp text not null,
+    from_pos bigint not null check(from_pos>=0),
+    to_pos bigint not null check(to_pos>from_pos),
+    skipped bigint not null check(skipped=to_pos-from_pos),
+    reset_at timestamp with time zone not null default pg_catalog.now(),
+    reset_by name not null default current_user
+  );
+  create index resets_grp_idx on ${schema}.resets(grp, id);
   revoke all on all tables in schema ${schema} from public;
   alter table ${schema}.consumers enable row level security;
   create policy own_grant on ${schema}.consumers for select
@@ -233,10 +267,8 @@ begin
   if not exists(select from pg_namespace where nspname='${channel}') then
     raise exception using errcode='3F000', message='NOT_INSTALLED';
   end if;
-  if not exists(select from pg_namespace where nspname='${channel}' and pg_get_userbyid(nspowner)=current_user)
-     or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
-       where n.nspname='${channel}' and c.relkind='r' and c.relowner=n.nspowner
-         and c.relname in ('meta','head','events','progress','consumers'))<>5
+  ${ownerPermissionCheck(channel)}
+  if ${sixTablesCheck(channel)}
      or not exists(select from pg_class c join pg_namespace n on n.oid=c.relnamespace
        where n.nspname='${channel}' and c.relkind='v' and c.relowner=n.nspowner
          and c.relname='contract')
@@ -272,10 +304,8 @@ begin
   if not exists(select from pg_namespace where nspname='${channel}') then
     raise exception using errcode='3F000', message='NOT_INSTALLED';
   end if;
-  if not exists(select from pg_namespace where nspname='${channel}' and pg_get_userbyid(nspowner)=current_user)
-     or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
-       where n.nspname='${channel}' and c.relkind='r' and c.relowner=n.nspowner
-         and c.relname in ('meta','head','events','progress','consumers'))<>5
+  ${ownerPermissionCheck(channel)}
+  if ${sixTablesCheck(channel)}
      or (select signature from ${schema}.meta) is distinct from expected then
     raise exception using errcode='K2003', message='SOURCE_CONFLICT';
   end if;
@@ -316,15 +346,14 @@ begin
   if not exists(select from pg_namespace where nspname='${channel}') then
     raise exception using errcode='3F000', message='NOT_INSTALLED';
   end if;
+  ${ownerPermissionCheck(channel)}
   if not exists(
     select from pg_namespace n
       join pg_proc p on p.pronamespace=n.oid
     where n.nspname='${channel}' and pg_get_userbyid(n.nspowner)=current_user
       and p.proname='capture' and p.prosecdef and p.proowner=n.nspowner
       and coalesce(p.proconfig,array[]::text[]) @> array['search_path=pg_catalog']
-  ) or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
-    where n.nspname='${channel}' and c.relkind='r' and c.relowner=n.nspowner
-      and c.relname in ('meta','head','events','progress','consumers'))<>5
+  ) or ${sixTablesCheck(channel)}
     or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='${channel}' and c.relkind='r' and c.relrowsecurity
       and c.relname in ('progress','consumers'))<>2
@@ -420,10 +449,8 @@ begin
   if not exists(select from pg_namespace where nspname='${channel}') then
     raise exception using errcode='3F000', message='NOT_INSTALLED';
   end if;
-  if not exists(select from pg_namespace where nspname='${channel}' and pg_get_userbyid(nspowner)=current_user)
-     or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
-       where n.nspname='${channel}' and c.relkind='r' and c.relowner=n.nspowner
-         and c.relname in ('meta','head','events','progress','consumers'))<>5
+  ${ownerPermissionCheck(channel)}
+  if ${sixTablesCheck(channel)}
      or not exists(select from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
        where n.nspname='${channel}' and c.relname='head' and a.attname='floor'
          and a.atttypid='pg_catalog.int8'::regtype and a.attnotnull and not a.attisdropped) then
@@ -444,4 +471,71 @@ begin
   perform pg_catalog.set_config('k2.pruned',deleted_rows::text,true);${forceNotify}
 end;
 $prune$;`
+}
+
+// Execute in a dedicated transaction to advance a lagged group's cursor to head.floor with an audit record.
+export function resetCursorToFloor(input:Source,group:string):string {
+  const {hex,channel,schema,source} = snapshotSource(input)
+  checkGroup(group)
+  const groupHex = toHex(group)
+  const lockKeyHex = toHex(JSON.stringify([source.topic,group]))
+  return `set local search_path = pg_catalog, pg_temp;
+do $reset$
+declare
+  expected text := convert_from(decode('${hex}','hex'),'UTF8');
+  target_group text := convert_from(decode('${groupHex}','hex'),'UTF8');
+  lock_key text := convert_from(decode('${lockKeyHex}','hex'),'UTF8');
+  current_floor bigint;
+  current_pos bigint;
+  skipped_count bigint;
+  updated_rows bigint;
+begin
+  if not exists(select from pg_namespace where nspname='${channel}') then
+    raise exception using errcode='3F000', message='NOT_INSTALLED';
+  end if;
+  ${ownerPermissionCheck(channel)}
+  if ${sixTablesCheck(channel)}
+     or not exists(select from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
+       where n.nspname='${channel}' and c.relname='head' and a.attname='floor'
+         and a.atttypid='pg_catalog.int8'::regtype and a.attnotnull and not a.attisdropped)
+     or ${resetsColumnsCheck(channel)} then
+    raise exception using errcode='K2003', message='SOURCE_CONFLICT';
+  end if;
+  lock table ${schema}.meta in share mode;
+  if (select signature from ${schema}.meta) is distinct from expected then
+    raise exception using errcode='K2003', message='SOURCE_CONFLICT';
+  end if;
+  if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(lock_key, 0)) then
+    raise exception using errcode='K2006', message='GROUP_BUSY';
+  end if;
+  select floor into strict current_floor from ${schema}.head for share;
+  select pos into current_pos from ${schema}.progress where name = target_group for update;
+  if not found then
+    if not exists(select 1 from ${schema}.consumers where group_name = target_group) then
+      raise exception using errcode='K2007', message='UNKNOWN_GROUP';
+    end if;
+    current_pos := 0;
+  end if;
+  if current_pos >= current_floor then
+    perform pg_catalog.set_config('k2.reset_from', current_pos::text, true);
+    perform pg_catalog.set_config('k2.reset_to', current_pos::text, true);
+    perform pg_catalog.set_config('k2.reset_skipped', '0', true);
+    perform pg_catalog.set_config('k2.reset_done', 'false', true);
+    return;
+  end if;
+  skipped_count := current_floor - current_pos;
+  insert into ${schema}.progress(name, pos) values (target_group, current_floor)
+    on conflict (name) do update set pos = excluded.pos where ${schema}.progress.pos < excluded.pos;
+  get diagnostics updated_rows = row_count;
+  if updated_rows <> 1 then
+    raise exception using errcode='K2006', message='GROUP_BUSY';
+  end if;
+  insert into ${schema}.resets(grp, from_pos, to_pos, skipped)
+    values (target_group, current_pos, current_floor, skipped_count);
+  perform pg_catalog.set_config('k2.reset_from', current_pos::text, true);
+  perform pg_catalog.set_config('k2.reset_to', current_floor::text, true);
+  perform pg_catalog.set_config('k2.reset_skipped', skipped_count::text, true);
+  perform pg_catalog.set_config('k2.reset_done', 'true', true);
+end;
+$reset$;`
 }

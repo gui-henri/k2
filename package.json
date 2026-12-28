@@ -11,6 +11,7 @@
     "pg:isolation": "node examples/pg-isolation-demo.mjs --create",
     "pg:evolve": "node examples/pg-evolution-demo.mjs --create",
     "pg:retention": "node examples/pg-retention-demo.mjs --create",
+    "pg:reset": "node examples/pg-reset-demo.mjs --create",
     "pg:status": "node examples/orders.mjs status",
     "pg:listen": "node examples/orders.mjs listen",
     "test": "node --test test/*.test.mjs",

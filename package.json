@@ -12,6 +12,7 @@
     "pg:evolve": "node examples/pg-evolution-demo.mjs --create",
     "pg:retention": "node examples/pg-retention-demo.mjs --create",
     "pg:reset": "node examples/pg-reset-demo.mjs --create",
+    "pg:reconnect": "node examples/pg-reconnect-demo.mjs --create",
     "pg:status": "node examples/orders.mjs status",
     "pg:listen": "node examples/orders.mjs listen",
     "test": "node --test test/*.test.mjs",

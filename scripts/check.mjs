@@ -37,7 +37,7 @@ console.log('TypeScript', ts.version, 'OK');
 for (const file of ['engine.mjs','kit.mts','demo.mjs','impact.mjs','scripts/impact.mjs','replay.mjs','scripts/replay.mjs',
   'contracts.mjs','scripts/contracts.mjs','examples/contracts/safe/pagamentos/publish.mjs',
   'examples/recovery.mjs','scripts/recovery.mjs','scripts/verify-recovery.mjs','scripts/pilot.mjs','examples/pilot.mjs',
-  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
+  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/pg-reconnect-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
   const src = ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);
   function lint(n) {
     if (file.endsWith('replay.mjs') || file.endsWith('recovery.mjs')) {
@@ -127,7 +127,6 @@ for (const [file,from,to,label] of [
   ["postgres.mts","if(r?.reset_done!=='true'&&r?.reset_done!=='false')throw fail('RESET_FAILED')","if(false)throw fail('RESET_FAILED')","aceitar reset_done inválido em resetToFloor"],
   ["postgres.mts","reset:r.reset_done==='true'","reset:true","forçar reset:true no retorno idempotente"],
   ["postgres.mts","await query('COMMIT',[],'RESET_UNKNOWN')","await query('COMMIT',[],'RESET_FAILED')","ocultar RESET_UNKNOWN em falha de COMMIT do reset"],
-  ["postgres.mts","await query('COMMIT',[],'RESET_UNKNOWN')\n        return result\n      }catch(e){\n        try{await query('ROLLBACK')}catch{invalid.add(db)}","await query('COMMIT',[],'RESET_UNKNOWN')\n        return result\n      }catch(e){\n        try{await query('ROLLBACK')}catch{}","omitir invalidação de sessão em falha de ROLLBACK do reset"],
   ["postgres.mts","async function resetToFloor(s:Source,group:string):Promise<ResetResult>{\n    if(!sources.has(s))throw fail('INVALID_SOURCE')\n    groupName(group)","async function resetToFloor(s:Source,group:string):Promise<ResetResult>{\n    groupName(group)","omitir sources.has em resetToFloor"],
   ["postgres.mts","if(!Object.hasOwn(parsed.fields,field)||parsed.fields[field]!==kind)throw fail('CONTRACT_MISMATCH')","if(false)throw fail('CONTRACT_MISMATCH')","aceitar contrato entre equipes divergente"],
   ["postgres.mts","if(BigInt(position)<BigInt(floor))throw fail('RETENTION_GAP',{topic:s.topic,group,position,floor})","if(false)throw fail('RETENTION_GAP',{topic:s.topic,group,position,floor})","ocultar RETENTION_GAP na leitura PG"],
@@ -138,7 +137,27 @@ for (const [file,from,to,label] of [
   ["postgres.mts","if(!Object.hasOwn(producerFields,key))throw fail('INVALID_PAYLOAD')","if(!Object.hasOwn(producerFields,key))continue","aceitar campo não declarado no contrato do produtor PG"],
   ["postgres.mts","(kind==='number'&&!Number.isFinite(record[key]))","false","aceitar número não finito no payload PG"],
   ["postgres.mts","for(const key of Object.keys(consumer.fields))projected[key]=record[key]","Object.assign(projected,record)","vazar campos extras da v2 para consumidor v1 PG"],
-  ["postgres.mts","try{producerFields=await confirmSource(schema,s)}\n                catch(e){check();throw e}","try{producerFields=await confirmSource(schema,s)}\n                catch{throw fail('INVALID_PAYLOAD',{eventId:id})}","mascarar erro de refresh como INVALID_PAYLOAD PG"],
+  ["postgres.mts","if(!allowedReconnectKeys.has(k))throw fail('INVALID_RECONNECT')","if(false)throw fail('INVALID_RECONNECT')","aceitar chave desconhecida (typo) em parseReconnectOptions"],
+  ["postgres.mts","maxDelayMs<initialDelayMs||maxDelayMs>300000","maxDelayMs<0||maxDelayMs>300000","permitir maxDelayMs menor que initialDelayMs"],
+  ["postgres.mts","if(proto!==Object.prototype&&proto!==null)throw fail('INVALID_RECONNECT')\n  const obj=raw as Record<string,unknown>\n  for(const k of Object.keys(obj)){\n    if(!allowedReconnectKeys.has(k))throw fail('INVALID_RECONNECT')\n  }\n  const read=(k:string)=>Object.hasOwn(obj,k)?obj[k]:undefined","const obj=raw as Record<string,unknown>\n  for(const k of Object.keys(obj)){\n    if(!allowedReconnectKeys.has(k))throw fail('INVALID_RECONNECT')\n  }\n  const read=(k:string)=>obj[k]","aceitar protótipo customizado e propriedade herdada em parseReconnectOptions"],
+  ["postgres.mts","catch{throw fail('INVALID_RECONNECT')}\n  if(typeof connect!=='function')","catch(e){throw e}\n  if(typeof connect!=='function')","vazar erro de getter em parseReconnectOptions"],
+  ["postgres.mts","if(onReconnect!==undefined&&typeof onReconnect!=='function')throw fail('INVALID_RECONNECT')","if(false)throw fail('INVALID_RECONNECT')","aceitar onReconnect não-função em parseReconnectOptions"],
+  ["postgres.mts","Math.min(maxDelayMs,initialDelayMs*(2**Math.min(attempt-1,30)))","initialDelayMs*(2**Math.min(attempt-1,30))","omitir teto maxDelayMs no backoff exponencial"],
+  ["postgres.mts","if(!failed)throw fail('SESSION_LOST')\n        }\n        if(!invalid.has(activeDb)){","throw fail('SESSION_LOST')\n        }\n        if(!invalid.has(activeDb)){","mascarar erro original quando UNLISTEN falha"],
+  ["postgres.mts","if(!failed)throw fail('SESSION_LOST')\n          }\n        }\n      }\n    }\n  }","throw fail('SESSION_LOST')\n          }\n        }\n      }\n    }\n  }","mascarar erro original quando UNLOCK falha"],
+  ["postgres.mts","if(listening)await query('/* k2:unlisten */ UNLISTEN '+schema)\n        }catch{\n          invalid.add(activeDb)\n          if(!failed)throw fail('SESSION_LOST')\n        }\n        if(!invalid.has(activeDb)){","if(listening)await query('/* k2:unlisten */ UNLISTEN '+schema)\n        }catch{\n          invalid.add(activeDb)\n          if(!failed)throw fail('SESSION_LOST')\n        }\n        if(true){","executar unlock após UNLISTEN falhar com conexão invalidada"],
+  ["postgres.mts","await query('/* k2:listen */ LISTEN '+schema)\n        listening=true","// listen skipped","omitir LISTEN ao reconectar"],
+  ["postgres.mts","(code==='ACK_UNKNOWN'&&invalid.has(current))","(code==='ACK_UNKNOWN')","retentar ACK_UNKNOWN sem perda de conexão"],
+  ["postgres.mts","if(!recoverable)throw err\n          if(signal?.aborted)return","if(signal?.aborted)return\n          if(!recoverable)throw err","engolir erro não recuperável em abort concorrente"],
+  ["postgres.mts","await closeClient(current)\n          if(current!==db)clients.delete(current)","if(current!==db)clients.delete(current)","não fechar cliente quebrado antes de reconectar"],
+  ["postgres.mts","try{\n              reconnect.onReconnect?.(Object.freeze({\n                topic:s.topic,group,attempt:reconnectAttempt,delayMs:waitMs,reason\n              }))\n            }catch{}","reconnect.onReconnect?.(Object.freeze({\n                topic:s.topic,group,attempt:reconnectAttempt,delayMs:waitMs,reason\n              }))","deixar erro de onReconnect abortar reconexão"],
+  ["postgres.mts","const rows=await query(`/* k2:read */","onHealthy?.();const rows=await query(`/* k2:read */","resetar reconnectAttempt antes de k2:read saudável"],
+  ["postgres.mts","await sleepAbortable(waitMs,signal)\n            if(signal?.aborted)return","await sleepAbortable(waitMs,signal)","ignorar AbortSignal após backoff"],
+  ["postgres.mts","if(isClient(nextDb)&&nextDb!==db&&!clients.has(nextDb))await closeClient(nextDb)","void nextDb","não fechar cliente retornado por connect() após abort"],
+  ["postgres.mts","if(!isClient(nextDb))throw fail('INVALID_CLIENT')","if(false)throw fail('INVALID_CLIENT')","aceitar objeto inválido retornado por connect()"],
+  ["postgres.mts","if(nextDb===db||clients.has(nextDb))throw fail('CLIENT_BUSY')","if(false)throw fail('CLIENT_BUSY')","permitir reusar cliente ocupado em connect()"],
+  ["postgres.mts","if(invalid.has(nextDb))throw fail('INVALID_CLIENT')","if(false)throw fail('INVALID_CLIENT')","aceitar cliente já invalidado em connect()"],
+  ["postgres.mts","try{producerFields=await confirmSource(schema,s)}\n              catch(e){check();throw e}","try{producerFields=await confirmSource(schema,s)}\n              catch{throw fail('INVALID_PAYLOAD',{eventId:id})}","mascarar erro de refresh como INVALID_PAYLOAD PG"],
   ["postgres.mts","if(isSource(current)&&isSource(next)&&current.table!==next.table){","if(false){","ignorar troca de tabela física em checkEvolution"],
   ["postgres.mts","if(code==='K2005')throw fail('BREAKING_CHANGE')","if(false)throw fail('BREAKING_CHANGE')","ocultar BREAKING_CHANGE em K2005"],
   ["postgres.mts","if(!Object.hasOwn(nxt.fields,field)){\n      issues.push(Object.freeze({code:'FIELD_REMOVED'","if(false){\n      issues.push(Object.freeze({code:'FIELD_REMOVED'","ignorar remoção de campo em checkEvolution"],
@@ -219,12 +238,14 @@ for (const [file,from,to,label] of [
       file==='journal.mjs' ? ['--test-name-pattern=confirma negócio'] :
       file === 'lab/store.mjs' ? ['--test-name-pattern=gravações|limita|cursores'] :
       file === 'lab/worker.mjs' ? ['--test-name-pattern=resposta perdida'] : [];
+    const reconnectPg = file==='postgres.mts' && /allowedReconnectKeys|maxDelayMs<initialDelayMs|proto!==Object\.prototype|catch\{throw fail\('INVALID_RECONNECT'\)\}|onReconnect!==undefined|Math\.min\(maxDelayMs|if\(!failed\)throw fail\('SESSION_LOST'\)|if\(listening\)await query\('\/\* k2:unlisten|k2:listen \*\/ LISTEN|ACK_UNKNOWN'&&invalid|if\(!recoverable\)throw err|await closeClient\(current\)|reconnect\.onReconnect\?\.\(|const rows=await query\(`\/\* k2:read|sleepAbortable\(waitMs|nextDb!==db&&!clients\.has|!isClient\(nextDb\)|nextDb===db\|\|clients\.has|invalid\.has\(nextDb\)/.test(from);
     const resetPg = file==='postgres.mts' && /K2006|K2007|reset_done|RESET_UNKNOWN|previewResetToFloor|resetToFloor/.test(from);
     const retGapPg = file==='postgres.mts' && /RETENTION_GAP|BigInt\(floor\)/.test(from);
     const retPg = file==='postgres.mts' && /r\.id!==null|order by e\.pos|k2:retention/.test(from);
     const isoPg = file==='postgres.mts' && /PERMISSION_DENIED|USAGE|accessFresh|\.contract/.test(from);
     const evoPg = file==='postgres.mts' && /producerFields|isFinite|projected\[key\]|confirmSource|current\.table|K2005|nxt\.fields|currentUnits|currentSample|cur\.fields/.test(from);
-    const testFiles = resetPg ? ['test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
+    const testFiles = reconnectPg ? ['test/pg-reconnect.test.mjs','test/pg-reconnect-regressions.test.mjs']
+      : resetPg ? ['test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
       : retGapPg ? ['test/pg-retention-regressions.test.mjs']
       : retPg ? ['test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs']
       : evoPg ? ['test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs']

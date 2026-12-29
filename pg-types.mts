@@ -1,4 +1,4 @@
-import {checkEvolution,event,onInsert,postgres,previewEvolve,previewGrant,previewPrune,previewResetToFloor,previewRevoke,type ResetResult} from './postgres.mts'
+import {checkEvolution,event,onInsert,postgres,previewEvolve,previewGrant,previewPrune,previewResetToFloor,previewRevoke,type ListenOptions,type ReconnectClient,type ReconnectInfo,type ReconnectOptions,type ResetResult} from './postgres.mts'
 const publicOrder=event('order.created','sales',{id:'number',paid:'boolean'})
 const order=onInsert('orders',publicOrder)
 const orderV2=onInsert('orders',event('order.created','sales',{id:'number',paid:'boolean',currency:'string'}))
@@ -43,3 +43,33 @@ await app.listen(order,'audit',async data=>{
   // @ts-expect-error ID has been inferred as a number.
   data.id.toUpperCase()
 })
+declare const reconnectClient:ReconnectClient
+const reconnectInfoCheck=(info:ReconnectInfo)=>{
+  info.topic.toUpperCase()
+  info.group.toUpperCase()
+  info.attempt.toFixed()
+  info.delayMs.toFixed()
+  info.reason.toUpperCase()
+}
+const reconnectOpts:ReconnectOptions={
+  connect:async()=>reconnectClient,
+  maxAttempts:3,
+  initialDelayMs:50,
+  maxDelayMs:500,
+  onReconnect:reconnectInfoCheck
+}
+const listenOpts:ListenOptions={signal:new AbortController().signal,reconnect:reconnectOpts}
+await app.listen(order,'audit',async data=>{
+  data.id.toFixed()
+},listenOpts)
+await app.listen(order,'audit',async()=>{},{
+  reconnect:{
+    connect:()=>reconnectClient,
+    maxAttempts:3,
+    initialDelayMs:50,
+    maxDelayMs:500,
+    onReconnect:info=>{info.attempt.toFixed();info.reason.toUpperCase()}
+  }
+})
+// @ts-expect-error consume does not accept reconnect options.
+await app.consume(order,'billing',async()=>{},{reconnect:reconnectOpts})

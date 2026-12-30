@@ -1,4 +1,4 @@
-import {checkEvolution,event,onInsert,postgres,previewEvolve,previewGrant,previewPrune,previewResetToFloor,previewRevoke,type ListenOptions,type ReconnectClient,type ReconnectInfo,type ReconnectOptions,type ResetResult} from './postgres.mts'
+import {checkEvolution,event,onInsert,postgres,preview,previewEvolve,previewGrant,previewPrune,previewResetToFloor,previewRevoke,type ListenOptions,type ReconnectClient,type ReconnectInfo,type ReconnectOptions,type ResetResult} from './postgres.mts'
 const publicOrder=event('order.created','sales',{id:'number',paid:'boolean'})
 const order=onInsert('orders',publicOrder)
 const orderV2=onInsert('orders',event('order.created','sales',{id:'number',paid:'boolean',currency:'string'}))
@@ -73,3 +73,51 @@ await app.listen(order,'audit',async()=>{},{
 })
 // @ts-expect-error consume does not accept reconnect options.
 await app.consume(order,'billing',async()=>{},{reconnect:reconnectOpts})
+
+const publicSettled=Object.freeze({
+  topic:'order.settled',
+  owner:'sales',
+  fields:Object.freeze({order_id:'bigint',amount:'numeric',paid:'boolean'} as const)
+})
+const settled=onInsert('settlements',event('order.settled','sales',{order_id:'bigint',amount:'numeric',paid:'boolean'}))
+const settledV2=onInsert('settlements',event('order.settled','sales',{order_id:'bigint',amount:'numeric',paid:'boolean',fee:'numeric'}))
+const settledReport=checkEvolution(settled,settledV2,
+  [{team:'billing',contract:publicSettled,expected:{order_id:'9007199254740993',amount:'42.50',paid:true}}],
+  {currentSample:{order_id:'9007199254740993',amount:'42.50',paid:true},nextSample:{order_id:'9007199254740993',amount:'42.50',paid:true,fee:'1.00'}}
+)
+const settledOk:boolean=settledReport.compatible
+void settledOk
+// @ts-expect-error Invalid field type decimal is rejected.
+event('bad.type','sales',{id:'decimal'})
+// @ts-expect-error Public frozen contract cannot preview install SQL.
+preview(publicSettled)
+// @ts-expect-error Public frozen contract cannot preview evolve SQL.
+previewEvolve(publicSettled)
+// @ts-expect-error Public frozen contract cannot preview resetToFloor SQL.
+previewResetToFloor(publicSettled,'billing')
+// @ts-expect-error Public frozen contract cannot call apply.
+await app.apply(publicSettled)
+// @ts-expect-error Public frozen contract cannot call evolve.
+await app.evolve(publicSettled)
+// @ts-expect-error Public frozen contract cannot call resetToFloor.
+await app.resetToFloor(publicSettled,'billing')
+await app.consume(settled,'billing',async data=>{
+  data.order_id.toUpperCase()
+  data.amount.toUpperCase()
+  const paid:boolean=data.paid
+  void paid
+  // @ts-expect-error bigint is inferred as a string.
+  data.order_id.toFixed()
+  // @ts-expect-error numeric is inferred as a string.
+  data.amount.toFixed()
+})
+await app.listen(publicSettled,'audit',async data=>{
+  data.order_id.toUpperCase()
+  data.amount.toUpperCase()
+  const paid:boolean=data.paid
+  void paid
+  // @ts-expect-error bigint is inferred as a string.
+  data.order_id.toFixed()
+  // @ts-expect-error numeric is inferred as a string.
+  data.amount.toFixed()
+})

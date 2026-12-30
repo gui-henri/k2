@@ -2,7 +2,7 @@ type Source = {
   table:string
   topic:string
   owner:string
-  fields:Readonly<Record<string,'number'|'string'|'boolean'>>
+  fields:Readonly<Record<string,'number'|'string'|'boolean'|'bigint'|'numeric'>>
 }
 export type PruneOptions = {
   readonly keep?:number|bigint|string
@@ -17,8 +17,10 @@ const reservedRoles = new Set(['public','current_user','session_user','current_r
 const types = {
   number:["int2","int4"],
   string:["text","varchar"],
-  boolean:["bool"]
-}
+  boolean:["bool"],
+  bigint:["int8"],
+  numeric:["numeric"]
+} as const
 
 function fail(code:string){
   return Object.assign(TypeError(code),{code})
@@ -114,8 +116,16 @@ function sourceParts(input:Source){
     const allowed = types[kind].map(t=>"'pg_catalog."+t+"'::regtype").join(',')
     return "(attname='"+name+"' and atttypid in ("+allowed+"))"
   }).join(' or ')
-  const projection = fields.map(([name])=>"'"+name+"', NEW.\""+name+"\"").join(', ')
-  return {...snap,table,fields,checks,projection}
+  const projection = fields.map(([name,kind])=>
+    kind==='bigint'||kind==='numeric'
+      ?"'"+name+"', (NEW.\""+name+"\")::pg_catalog.text"
+      :"'"+name+"', NEW.\""+name+"\""
+  ).join(', ')
+  const guards = fields.filter(([,kind])=>kind==='numeric').map(([name])=>
+    `      if (NEW."${name}")::pg_catalog.text in ('NaN','Infinity','-Infinity') then\n        raise exception using errcode='22P02', message='INVALID_NUMERIC';\n      end if;`
+  )
+  const numericGuards = guards.length ? '\n'+guards.join('\n') : ''
+  return {...snap,table,fields,checks,projection,numericGuards}
 }
 
 function ownerPermissionCheck(channel:string){
@@ -146,7 +156,7 @@ function resetsColumnsCheck(channel:string){
 // must never participate directly in either SQL or PL/pgSQL quoting.
 export function migration(input:Source):string {
   // Snapshot once so the names interpolated below are the names we validated.
-  const {hex,channel,schema,table,fields,checks,projection} = sourceParts(input)
+  const {hex,channel,schema,table,fields,checks,projection,numericGuards} = sourceParts(input)
   return `set local search_path = pg_catalog, pg_temp;
 do $install$
 declare
@@ -238,7 +248,7 @@ begin
   create function ${schema}.capture() returns trigger
     language plpgsql security definer set search_path = pg_catalog as $capture$
     declare next_pos bigint;
-    begin
+    begin${numericGuards}
       update ${schema}.head set pos=pos+1 returning pos into strict next_pos;
       insert into ${schema}.events(pos,payload) values(next_pos,pg_catalog.jsonb_build_object(${projection}));
       perform pg_catalog.pg_notify('${channel}','');
@@ -325,7 +335,7 @@ $revoke$;`
 
 // Execute in a dedicated transaction to evolve an installed topic additively.
 export function evolution(input:Source):string {
-  const {hex,channel,schema,table,fields,checks,projection} = sourceParts(input)
+  const {hex,channel,schema,table,fields,checks,projection,numericGuards} = sourceParts(input)
   return `set local search_path = pg_catalog, pg_temp;
 do $evolve$
 declare
@@ -400,7 +410,7 @@ begin
   create or replace function ${schema}.capture() returns trigger
     language plpgsql security definer set search_path = pg_catalog as $capture$
     declare next_pos bigint;
-    begin
+    begin${numericGuards}
       update ${schema}.head set pos=pos+1 returning pos into strict next_pos;
       insert into ${schema}.events(pos,payload) values(next_pos,pg_catalog.jsonb_build_object(${projection}));
       perform pg_catalog.pg_notify('${channel}','');

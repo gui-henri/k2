@@ -37,7 +37,7 @@ console.log('TypeScript', ts.version, 'OK');
 for (const file of ['engine.mjs','kit.mts','demo.mjs','impact.mjs','scripts/impact.mjs','replay.mjs','scripts/replay.mjs',
   'contracts.mjs','scripts/contracts.mjs','examples/contracts/safe/pagamentos/publish.mjs',
   'examples/recovery.mjs','scripts/recovery.mjs','scripts/verify-recovery.mjs','scripts/pilot.mjs','examples/pilot.mjs',
-  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/pg-reconnect-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
+  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/pg-reconnect-demo.mjs','examples/pg-types-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
   const src = ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);
   function lint(n) {
     if (file.endsWith('replay.mjs') || file.endsWith('recovery.mjs')) {
@@ -135,8 +135,31 @@ for (const [file,from,to,label] of [
   ["postgres.mts",") e on true order by e.pos",") e on true","omitir ORDER BY externo em read lateral"],
   ["postgres.mts","await confirmAccess(schema,s.topic,group)\n      const [r]=await query(`/* k2:retention */","const [r]=await query(`/* k2:retention */","ignorar verificação de acesso em retention por grupo"],
   ["postgres.mts","if(!Object.hasOwn(producerFields,key))throw fail('INVALID_PAYLOAD')","if(!Object.hasOwn(producerFields,key))continue","aceitar campo não declarado no contrato do produtor PG"],
-  ["postgres.mts","(kind==='number'&&!Number.isFinite(record[key]))","false","aceitar número não finito no payload PG"],
-  ["postgres.mts","for(const key of Object.keys(consumer.fields))projected[key]=record[key]","Object.assign(projected,record)","vazar campos extras da v2 para consumidor v1 PG"],
+  ["pg-migration.mts","bigint:[\"int8\"]","bigint:[\"int4\",\"int8\"]","aceitar int4 como bigint PG"],
+  ["pg-migration.mts","numeric:[\"numeric\"]","numeric:[\"float8\",\"numeric\"]","aceitar float8 como numeric PG"],
+  ["pg-migration.mts","kind==='bigint'||kind==='numeric'","kind==='numeric'","omitir cast text de bigint em capture PG"],
+  ["pg-migration.mts","kind==='bigint'||kind==='numeric'","kind==='bigint'","omitir cast text de numeric em capture PG"],
+  ["pg-migration.mts","in ('NaN','Infinity','-Infinity')","in ('NaN')","omitir guarda Infinity/-Infinity em numeric PG"],
+  ["pg-migration.mts","in ('NaN','Infinity','-Infinity')","in ('Infinity','-Infinity')","omitir guarda NaN em numeric PG"],
+  ["pg-migration.mts","errcode='22P02', message='INVALID_NUMERIC'","errcode='22P02', message='OTHER'","alterar mensagem INVALID_NUMERIC em capture PG"],
+  ["pg-migration.mts","create function ${schema}.capture() returns trigger\n    language plpgsql security definer set search_path = pg_catalog as $capture$\n    declare next_pos bigint;\n    begin${numericGuards}\n      update ${schema}.head set pos=pos+1 returning pos into strict next_pos;","create function ${schema}.capture() returns trigger\n    language plpgsql security definer set search_path = pg_catalog as $capture$\n    declare next_pos bigint;\n    begin\n      update ${schema}.head set pos=pos+1 returning pos into strict next_pos;${numericGuards}","mover guarda numeric para depois de head++ em migration PG"],
+  ["pg-migration.mts","create or replace function ${schema}.capture() returns trigger\n    language plpgsql security definer set search_path = pg_catalog as $capture$\n    declare next_pos bigint;\n    begin${numericGuards}\n      update ${schema}.head set pos=pos+1 returning pos into strict next_pos;","create or replace function ${schema}.capture() returns trigger\n    language plpgsql security definer set search_path = pg_catalog as $capture$\n    declare next_pos bigint;\n    begin\n      update ${schema}.head set pos=pos+1 returning pos into strict next_pos;${numericGuards}","mover guarda numeric para depois de head++ em evolution PG"],
+  ["postgres.mts","if(kind==='number')return typeof value==='number'&&Number.isFinite(value)","if(kind==='number')return typeof value==='number'","aceitar número não finito no payload PG"],
+  ["postgres.mts","return n>=MIN_INT8&&n<=MAX_INT8","return true","ignorar overflow int8 em isBigIntValue PG"],
+  ["postgres.mts","const MAX_INT8=9223372036854775807n","const MAX_INT8=9223372036854775808n","aceitar 2^63 em isBigIntValue PG"],
+  ["postgres.mts","const MIN_INT8=-9223372036854775808n","const MIN_INT8=-9223372036854775809n","aceitar -2^63-1 em isBigIntValue PG"],
+  ["postgres.mts","!/^(0|-?[1-9][0-9]*)$/.test(value)","!/^-?[0-9]+$/.test(value)","aceitar -0 ou zero à esquerda em bigint PG"],
+  ["postgres.mts","&&!/^-0(\\.0+)?$/.test(value)","","aceitar -0 ou -0.00 em numeric PG"],
+  ["postgres.mts","/^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$/.test(value)","/^-?[0-9]+(\\.[0-9]+)?$/.test(value)","aceitar zero à esquerda em numeric PG"],
+  ["postgres.mts","if(kind==='bigint')return isBigIntValue(value)","if(kind==='bigint')return typeof value==='string'","ignorar validação bigint em isFieldValue PG"],
+  ["postgres.mts","if(kind==='numeric')return isNumericValue(value)","if(kind==='numeric')return typeof value==='string'","ignorar validação numeric em isFieldValue PG"],
+  ["postgres.mts","if(typeof kind!=='string'||!fieldKinds.has(kind))return null","if(kind!=='string'&&kind!=='number'&&kind!=='boolean')return null","rejeitar bigint/numeric em parseProducerFields PG"],
+  ["postgres.mts","if(fields&&Object.hasOwn(fields,k)&&!isFieldValue(fields[k],v))throw fail(code)","if(false)throw fail(code)","ignorar validação de amostra contra contrato em checkSampleMap PG"],
+  ["postgres.mts","!Object.prototype.propertyIsEnumerable.call(rec,key)","false","aceitar propriedade não enumerável em event().check PG"],
+  ["postgres.mts","const proto=Object.getPrototypeOf(value)\n  return proto===Object.prototype||proto===null","return true","aceitar protótipo não plano em isPlainObject PG"],
+  ["postgres.mts","const value=record[key]\n    if(!isFieldValue(producerFields[key],value))throw fail('INVALID_PAYLOAD')\n    snap[key]=value","if(!isFieldValue(producerFields[key],record[key]))throw fail('INVALID_PAYLOAD')\n    snap[key]=record[key]","permitir TOCTOU de getter em projectPayload PG"],
+  ["postgres.mts","!Object.is(expected[field],nextSample[field])","false","ignorar divergência em consumer.expected PG"],
+  ["postgres.mts","for(const key of Object.keys(consumer.fields))projected[key]=snap[key]","Object.assign(projected,snap)","vazar campos extras da v2 para consumidor v1 PG"],
   ["postgres.mts","if(!allowedReconnectKeys.has(k))throw fail('INVALID_RECONNECT')","if(false)throw fail('INVALID_RECONNECT')","aceitar chave desconhecida (typo) em parseReconnectOptions"],
   ["postgres.mts","maxDelayMs<initialDelayMs||maxDelayMs>300000","maxDelayMs<0||maxDelayMs>300000","permitir maxDelayMs menor que initialDelayMs"],
   ["postgres.mts","if(proto!==Object.prototype&&proto!==null)throw fail('INVALID_RECONNECT')\n  const obj=raw as Record<string,unknown>\n  for(const k of Object.keys(obj)){\n    if(!allowedReconnectKeys.has(k))throw fail('INVALID_RECONNECT')\n  }\n  const read=(k:string)=>Object.hasOwn(obj,k)?obj[k]:undefined","const obj=raw as Record<string,unknown>\n  for(const k of Object.keys(obj)){\n    if(!allowedReconnectKeys.has(k))throw fail('INVALID_RECONNECT')\n  }\n  const read=(k:string)=>obj[k]","aceitar protótipo customizado e propriedade herdada em parseReconnectOptions"],
@@ -238,20 +261,22 @@ for (const [file,from,to,label] of [
       file==='journal.mjs' ? ['--test-name-pattern=confirma negócio'] :
       file === 'lab/store.mjs' ? ['--test-name-pattern=gravações|limita|cursores'] :
       file === 'lab/worker.mjs' ? ['--test-name-pattern=resposta perdida'] : [];
+    const typesPg = file==='postgres.mts' && /MIN_INT8|MAX_INT8|isBigIntValue|isNumericValue|isFieldValue|fieldKinds|checkSampleMap|propertyIsEnumerable|Object\.getPrototypeOf\(value\)\n  return proto===Object\.prototype|snap\[key\]=value|expected\[field\],nextSample/.test(from);
     const reconnectPg = file==='postgres.mts' && /allowedReconnectKeys|maxDelayMs<initialDelayMs|proto!==Object\.prototype|catch\{throw fail\('INVALID_RECONNECT'\)\}|onReconnect!==undefined|Math\.min\(maxDelayMs|if\(!failed\)throw fail\('SESSION_LOST'\)|if\(listening\)await query\('\/\* k2:unlisten|k2:listen \*\/ LISTEN|ACK_UNKNOWN'&&invalid|if\(!recoverable\)throw err|await closeClient\(current\)|reconnect\.onReconnect\?\.\(|const rows=await query\(`\/\* k2:read|sleepAbortable\(waitMs|nextDb!==db&&!clients\.has|!isClient\(nextDb\)|nextDb===db\|\|clients\.has|invalid\.has\(nextDb\)/.test(from);
     const resetPg = file==='postgres.mts' && /K2006|K2007|reset_done|RESET_UNKNOWN|previewResetToFloor|resetToFloor/.test(from);
     const retGapPg = file==='postgres.mts' && /RETENTION_GAP|BigInt\(floor\)/.test(from);
     const retPg = file==='postgres.mts' && /r\.id!==null|order by e\.pos|k2:retention/.test(from);
     const isoPg = file==='postgres.mts' && /PERMISSION_DENIED|USAGE|accessFresh|\.contract/.test(from);
     const evoPg = file==='postgres.mts' && /producerFields|isFinite|projected\[key\]|confirmSource|current\.table|K2005|nxt\.fields|currentUnits|currentSample|cur\.fields/.test(from);
-    const testFiles = reconnectPg ? ['test/pg-reconnect.test.mjs','test/pg-reconnect-regressions.test.mjs']
+    const testFiles = typesPg ? ['test/pg-types.test.mjs','test/pg-types-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs']
+      : reconnectPg ? ['test/pg-reconnect.test.mjs','test/pg-reconnect-regressions.test.mjs']
       : resetPg ? ['test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
       : retGapPg ? ['test/pg-retention-regressions.test.mjs']
       : retPg ? ['test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs']
-      : evoPg ? ['test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs']
+      : evoPg ? ['test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-types.test.mjs']
       : isoPg ? ['test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs']
-      : file==='postgres.mts' ? ['test/postgres.test.mjs','test/pg-evolution.test.mjs']
-      : file==='pg-migration.mts' ? ['test/pg-migration.test.mjs','test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs','test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
+      : file==='postgres.mts' ? ['test/postgres.test.mjs','test/pg-evolution.test.mjs','test/pg-types.test.mjs']
+      : file==='pg-migration.mts' ? ['test/pg-migration.test.mjs','test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs','test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs','test/pg-types.test.mjs','test/pg-types-regressions.test.mjs']
       : ['test/'+target+'.test.mjs'];
     const mutant = run([...args.slice(0,-1),...filter,...testFiles],dir);
     const failures = mutant.stdout.split(/^not ok \d+ - /m).slice(1);

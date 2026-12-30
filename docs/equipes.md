@@ -22,7 +22,15 @@ export const OrderCreated = Object.freeze({
   owner: 'sales',
   fields: Object.freeze({id:'number', paid:'boolean'} as const)
 })
+
+export const OrderSettled = Object.freeze({
+  topic: 'order.settled',
+  owner: 'sales',
+  fields: Object.freeze({order_id:'bigint', amount:'numeric', paid:'boolean'} as const)
+})
 ```
+
+`OrderCreated` permanece intacto. `OrderSettled` demonstra o uso de colunas `bigint` (`int8`) e `numeric` (`numeric`/`decimal`) entre equipes sem depender do runtime do SDK: ambos são inferidos como `string` decimal e validados em runtime antes do ACK sem perda de precisão ou escala.
 
 O pacote local @demo/sales-events 1.0.0 inclui apenas o manifesto, o JavaScript e as declarações TypeScript. Não tem dependências de execução. O nome é ilustrativo e o manifesto private impede publicação acidental. Para instalar em outro projeto, copie o arquivo .tgz e execute no diretório de destino
 

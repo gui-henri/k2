@@ -3,3 +3,9 @@ export const OrderCreated = Object.freeze({
   owner: 'sales',
   fields: Object.freeze({id:'number', paid:'boolean'} as const)
 })
+
+export const OrderSettled = Object.freeze({
+  topic: 'order.settled',
+  owner: 'sales',
+  fields: Object.freeze({order_id:'bigint', amount:'numeric', paid:'boolean'} as const)
+})

@@ -1,4 +1,4 @@
-import {OrderCreated} from '@demo/sales-events'
+import {OrderCreated,OrderSettled} from '@demo/sales-events'
 import {previewEvolve,previewGrant,previewPrune,previewRevoke,type postgres} from './postgres.mts'
 declare const app:ReturnType<typeof postgres>
 // @ts-expect-error A public event cannot install a trigger.
@@ -31,4 +31,16 @@ await app.consume(OrderCreated,'inventory',async order=>{
   order.secret
   // @ts-expect-error id is numeric.
   order.id.toUpperCase()
+})
+// @ts-expect-error A public event cannot install a trigger.
+await app.apply(OrderSettled)
+await app.consume(OrderSettled,'inventory',async settled=>{
+  const orderId:string=settled.order_id
+  const amount:string=settled.amount
+  const paid:boolean=settled.paid
+  void orderId;void amount;void paid
+  // @ts-expect-error bigint is delivered as a decimal string.
+  settled.order_id.toFixed()
+  // @ts-expect-error numeric is delivered as a decimal string.
+  settled.amount.toFixed()
 })

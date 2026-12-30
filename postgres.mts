@@ -1,4 +1,3 @@
-import {event as define} from './kit.mts'
 import {evolution,grantConsumer,migration,pruneEvents,publicSignature,resetCursorToFloor,revokeConsumer,signature,type PruneOptions} from './pg-migration.mts'
 export type {PruneOptions}
 export type ResetResult = {
@@ -9,14 +8,63 @@ export type ResetResult = {
   readonly reset:boolean
 }
 
-type Fields=Record<string,'string'|'number'|'boolean'>
+type FieldType='string'|'number'|'boolean'|'bigint'|'numeric'
+type Fields=Record<string,FieldType>
+type Kind={string:string,number:number,boolean:boolean,bigint:string,numeric:string}
+const fieldKinds=new Set<string>(['string','number','boolean','bigint','numeric'])
+const MIN_INT8=-9223372036854775808n
+const MAX_INT8=9223372036854775807n
+function isBigIntValue(value:unknown):value is string{
+  if(typeof value!=='string'||value.length>20||!/^(0|-?[1-9][0-9]*)$/.test(value))return false
+  const n=BigInt(value)
+  return n>=MIN_INT8&&n<=MAX_INT8
+}
+function isNumericValue(value:unknown):value is string{
+  return typeof value==='string'&&/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value)&&!/^-0(\.0+)?$/.test(value)
+}
+function isFieldValue(kind:FieldType,value:unknown){
+  if(kind==='bigint')return isBigIntValue(value)
+  if(kind==='numeric')return isNumericValue(value)
+  if(kind==='number')return typeof value==='number'&&Number.isFinite(value)
+  return typeof value===kind
+}
 export function event<const F extends Fields>(topic:string,owner:string,fields:F){
-  const {fields:shape,check}=define(topic,owner,fields)
-  return Object.freeze({topic,owner,fields:shape,check})
+  if(typeof owner!=='string'||!owner.trim()||!plainRecord(fields)){
+    throw new TypeError('Contrato inválido')
+  }
+  const entries=Object.entries(fields)
+  if(!entries.length||entries.some(([,v])=>typeof v!=='string'||!fieldKinds.has(v))){
+    throw new TypeError('Contrato inválido')
+  }
+  const schema=Object.freeze({...fields})
+  function check(data:unknown,strict=true):{[K in keyof F]:Kind[F[K]]}{
+    if(!plainRecord(data))throw new TypeError(topic)
+    const rec=data as Record<string,unknown>
+    const out:Record<string,unknown>={}
+    for(const [key,kind] of Object.entries(schema)){
+      if(!Object.hasOwn(rec,key)||!Object.prototype.propertyIsEnumerable.call(rec,key)){
+        throw new TypeError([topic,owner,key,kind].join(' / '))
+      }
+      const value=rec[key]
+      if(!isFieldValue(kind,value)){
+        throw new TypeError([topic,owner,key,kind].join(' / '))
+      }
+      out[key]=value
+    }
+    const keys=Object.keys(rec)
+    if(strict){
+      if(keys.some(k=>!Object.hasOwn(schema,k)))throw new TypeError('Campo inesperado')
+    }else{
+      for(const k of keys){
+        if(!Object.hasOwn(schema,k))out[k]=rec[k]
+      }
+    }
+    return out as {[K in keyof F]:Kind[F[K]]}
+  }
+  return Object.freeze({topic,owner,fields:schema,check})
 }
 export type Contract<F extends Fields=Fields>={readonly topic:string,readonly owner:string,readonly fields:Readonly<F>}
 type Source=Contract & {readonly table:string}
-type Kind={string:string,number:number,boolean:boolean}
 type Payload<S extends Contract>={[K in keyof S['fields']]:Kind[S['fields'][K]]}
 type Handler<S extends Contract>=(data:Payload<S>,id:string)=>void|Promise<void>
 type Options={attempts?:number,delayMs?:number,signal?:AbortSignal}
@@ -203,7 +251,6 @@ function notifier(){
   return {send,wait}
 }
 
-type FieldType='string'|'number'|'boolean'
 type SampleMap=Readonly<Record<string,string|number|boolean>>
 type UnitMap=Readonly<Record<string,string>>
 export type ConsumerSpec={
@@ -230,23 +277,41 @@ export type EvolutionIssue={
 function plainRecord(value:unknown){
   return Boolean(value)&&typeof value==='object'&&!Array.isArray(value)
 }
+function isPlainObject(value:unknown){
+  if(!plainRecord(value))return false
+  const proto=Object.getPrototypeOf(value)
+  return proto===Object.prototype||proto===null
+}
 function checkUnitsMap(value:unknown,code:string):UnitMap|undefined{
   if(value===undefined)return undefined
-  if(!plainRecord(value))throw fail(code)
-  for(const [k,v] of Object.entries(value as Record<string,unknown>)){
-    if(!nameOK(k)||typeof v!=='string'||!v.trim())throw fail(code)
-  }
-  return value as UnitMap
+  if(!isPlainObject(value))throw fail(code)
+  const out:Record<string,string>={}
+  try{
+    const rec=value as Record<string,unknown>
+    for(const k of Object.keys(rec)){
+      const v=rec[k]
+      if(!nameOK(k)||typeof v!=='string'||!v.trim())throw fail(code)
+      out[k]=v
+    }
+  }catch{throw fail(code)}
+  return out
 }
-function checkSampleMap(value:unknown,code:string):SampleMap|undefined{
+function checkSampleMap(value:unknown,code:string,fields?:Record<string,FieldType>):SampleMap|undefined{
   if(value===undefined)return undefined
-  if(!plainRecord(value))throw fail(code)
-  for(const [k,v] of Object.entries(value as Record<string,unknown>)){
-    if(!nameOK(k))throw fail(code)
-    const t=typeof v
-    if(t!=='string'&&t!=='boolean'&&(t!=='number'||!Number.isFinite(v)))throw fail(code)
-  }
-  return value as SampleMap
+  if(!isPlainObject(value))throw fail(code)
+  const out:Record<string,string|number|boolean>={}
+  try{
+    const rec=value as Record<string,unknown>
+    for(const k of Object.keys(rec)){
+      const v=rec[k]
+      if(!nameOK(k))throw fail(code)
+      const t=typeof v
+      if(t!=='string'&&t!=='boolean'&&(t!=='number'||!Number.isFinite(v)))throw fail(code)
+      if(fields&&Object.hasOwn(fields,k)&&!isFieldValue(fields[k],v))throw fail(code)
+      out[k]=v as string|number|boolean
+    }
+  }catch{throw fail(code)}
+  return out
 }
 function parseProducerFields(list:unknown):Record<string,FieldType>|null{
   if(!Array.isArray(list)||list.length<1||list.length>50)return null
@@ -255,8 +320,8 @@ function parseProducerFields(list:unknown):Record<string,FieldType>|null{
     if(!Array.isArray(item)||item.length!==2)return null
     const [name,kind]=item
     if(typeof name!=='string'||!nameOK(name)||Object.hasOwn(out,name))return null
-    if(kind!=='string'&&kind!=='number'&&kind!=='boolean')return null
-    out[name]=kind
+    if(typeof kind!=='string'||!fieldKinds.has(kind))return null
+    out[name]=kind as FieldType
   }
   return out
 }
@@ -276,14 +341,16 @@ function projectPayload<S extends Contract>(
 ):Payload<S>{
   if(!plainRecord(raw))throw fail('INVALID_PAYLOAD')
   const record=raw as Record<string,unknown>
+  const snap:Record<string,unknown>={}
   for(const key of Object.keys(record)){
     if(!Object.hasOwn(producerFields,key))throw fail('INVALID_PAYLOAD')
-    const kind=producerFields[key]
-    if(typeof record[key]!==kind||(kind==='number'&&!Number.isFinite(record[key])))throw fail('INVALID_PAYLOAD')
+    const value=record[key]
+    if(!isFieldValue(producerFields[key],value))throw fail('INVALID_PAYLOAD')
+    snap[key]=value
   }
-  consumer.check(record,false)
+  consumer.check(snap,false)
   const projected:Record<string,unknown>={}
-  for(const key of Object.keys(consumer.fields))projected[key]=record[key]
+  for(const key of Object.keys(consumer.fields))projected[key]=snap[key]
   return projected as Payload<S>
 }
 export function checkEvolution(
@@ -296,20 +363,37 @@ export function checkEvolution(
   const nxt=snapshot(next)
   if(!Array.isArray(consumers))throw fail('INVALID_CONSUMER')
   if(!plainRecord(checks))throw fail('INVALID_SOURCE')
-  const currentUnits=checkUnitsMap(checks.currentUnits,'INVALID_SOURCE')
-  const nextUnits=checkUnitsMap(checks.nextUnits,'INVALID_SOURCE')
-  const currentSample=checkSampleMap(checks.currentSample,'INVALID_SOURCE')
-  const nextSample=checkSampleMap(checks.nextSample,'INVALID_SOURCE')
+  let rawCurrentUnits:unknown,rawNextUnits:unknown,rawCurrentSample:unknown,rawNextSample:unknown
+  try{
+    rawCurrentUnits=checks.currentUnits
+    rawNextUnits=checks.nextUnits
+    rawCurrentSample=checks.currentSample
+    rawNextSample=checks.nextSample
+  }catch{throw fail('INVALID_SOURCE')}
+  const currentUnits=checkUnitsMap(rawCurrentUnits,'INVALID_SOURCE')
+  const nextUnits=checkUnitsMap(rawNextUnits,'INVALID_SOURCE')
+  const currentSample=checkSampleMap(rawCurrentSample,'INVALID_SOURCE',cur.fields)
+  const nextSample=checkSampleMap(rawNextSample,'INVALID_SOURCE',nxt.fields)
   const seenTeams=new Set<string>()
   const parsedConsumers:{team:string,contract:ReturnType<typeof event>,units?:UnitMap,expected?:SampleMap}[]=[]
   for(const item of consumers){
     if(!plainRecord(item))throw fail('INVALID_CONSUMER')
-    groupName(item.team)
-    if(seenTeams.has(item.team))throw fail('INVALID_CONSUMER')
-    seenTeams.add(item.team)
-    const units=checkUnitsMap(item.units,'INVALID_CONSUMER')
-    const expected=checkSampleMap(item.expected,'INVALID_CONSUMER')
-    parsedConsumers.push({team:item.team,contract:snapshot(item.contract),units,expected})
+    let rawTeam:unknown,rawUnits:unknown,rawExpected:unknown,rawContract:unknown
+    try{
+      rawTeam=item.team
+      rawUnits=item.units
+      rawExpected=item.expected
+      rawContract=item.contract
+    }catch{throw fail('INVALID_CONSUMER')}
+    const team=rawTeam as string
+    groupName(team)
+    if(seenTeams.has(team))throw fail('INVALID_CONSUMER')
+    seenTeams.add(team)
+    const units=checkUnitsMap(rawUnits,'INVALID_CONSUMER')
+    const expected=checkSampleMap(rawExpected,'INVALID_CONSUMER')
+    const contract=snapshot(rawContract as Contract)
+    checkSampleMap(expected,'INVALID_CONSUMER',contract.fields)
+    parsedConsumers.push({team,contract,units,expected})
   }
   const issues:EvolutionIssue[]=[]
   const affected=(field:string)=>parsedConsumers.filter(c=>Object.hasOwn(c.contract.fields,field)).map(c=>c.team)

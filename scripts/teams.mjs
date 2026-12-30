@@ -44,13 +44,19 @@ export async function verifyTeams(ts,checkTypes,useNpm=false){
       for(const file of ['index.mjs','index.d.mts']){
         assert.equal(read(join(installed,'dist',file)),read(join(contract,'dist',file)))
       }
-      const {OrderCreated}=await load(join(installed,'dist','index.mjs'))
+      const {OrderCreated,OrderSettled}=await load(join(installed,'dist','index.mjs'))
       assert.deepEqual(OrderCreated,{topic:'order.created',owner:'sales',fields:{id:'number',paid:'boolean'}})
+      assert.deepEqual(OrderSettled,{topic:'order.settled',owner:'sales',fields:{order_id:'bigint',amount:'numeric',paid:'boolean'}})
       if(checkTypes)checkTypes(team==='sales'?[join(project,'main.mts')]:[join(project,'main.mts'),join(project,'types.mts')])
     }
     const sales=await load(join(temp,'sales','main.mts'))
     const stock=await load(join(temp,'inventory','main.mts'))
     assert.match(sales.sql,/after insert on public\."orders"/i)
+    assert.match(sales.settledSql,/pg_catalog\.int8/)
+    assert.match(sales.settledSql,/pg_catalog\.numeric/)
+    assert.match(sales.settledSql,/INVALID_NUMERIC/)
+    assert.match(sales.settledSql,/\(NEW\."order_id"\)::pg_catalog\.text/)
+    assert.match(sales.settledSql,/\(NEW\."amount"\)::pg_catalog\.text/)
     // Exercise the consumer's separate SDK copy against projected metadata, without a DB.
     const {postgres}=await load(join(temp,'inventory','postgres.mts'))
     const {EventEmitter}=await import('node:events')
@@ -68,7 +74,37 @@ export async function verifyTeams(ts,checkTypes,useNpm=false){
       return {rows:[{position:'0',latest:'1',pending:'1'}]}
     }
     assert.equal((await stock.status(postgres(client))).pending,'1')
-    console.log('OK: sales + inventory, @demo/sales-events 1.0.0, status simulado')
+    const settledClient=new EventEmitter()
+    let settledPos=0
+    const settledPayload={order_id:'9223372036854775807',amount:'12345.6789',paid:true}
+    settledClient.query=async(sql,args)=>{
+      if(sql.includes('k2:meta')){
+        assert(sql.includes('.contract')&&!sql.includes('.meta'))
+        return {rows:[{contract:[1,'order.settled','sales',[['amount','numeric'],['order_id','bigint'],['paid','boolean']]]}]}
+      }
+      if(sql.includes('k2:access')){
+        assert.equal(args[0],'inventory')
+        return {rows:[{ok:true}]}
+      }
+      if(sql.includes('k2:lock')||sql.includes('k2:unlock'))return {rows:[{ok:true}]}
+      if(sql.includes('k2:register'))return {rows:[]}
+      if(sql.includes('k2:status'))return {rows:[{position:String(settledPos),latest:'1',pending:String(1-settledPos)}]}
+      if(sql.includes('k2:read')){
+        const rows=settledPos===0?[{floor:'0',id:'1',payload:settledPayload}]:[{floor:'0',id:null,payload:null}]
+        return {rows}
+      }
+      if(sql.includes('k2:ack')){
+        settledPos=Number(args[2])
+        return {rows:[{pos:args[2]}]}
+      }
+      throw Error('Unexpected query')
+    }
+    const received=[]
+    assert.equal(await stock.consumeSettled(postgres(settledClient),(data,eventId)=>{
+      received.push({eventId,data})
+    }),true)
+    assert.deepEqual(received,[{eventId:'1',data:{order_id:'9223372036854775807',amount:'12345.6789',paid:true}}])
+    console.log('OK: sales + inventory, @demo/sales-events 1.0.0, status + settled simulados')
   }finally{rmSync(temp,{recursive:true,force:true,maxRetries:3})}
 }
 if(process.argv[1]===fileURLToPath(import.meta.url))await verifyTeams(null,null,Boolean(process.env.npm_execpath))

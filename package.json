@@ -14,6 +14,7 @@
     "pg:reset": "node examples/pg-reset-demo.mjs --create",
     "pg:reconnect": "node examples/pg-reconnect-demo.mjs --create",
     "pg:types": "node examples/pg-types-demo.mjs --create",
+    "pg:mutations": "node examples/pg-mutations-demo.mjs --create",
     "pg:status": "node examples/orders.mjs status",
     "pg:listen": "node examples/orders.mjs listen",
     "test": "node --test test/*.test.mjs",

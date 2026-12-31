@@ -1,5 +1,5 @@
-import {evolution,grantConsumer,migration,pruneEvents,publicSignature,resetCursorToFloor,revokeConsumer,signature,type PruneOptions} from './pg-migration.mts'
-export type {PruneOptions}
+import {evolution,grantConsumer,migration,pruneEvents,publicSignature,resetCursorToFloor,revokeConsumer,signature,type CaptureOperation,type PruneOptions} from './pg-migration.mts'
+export type {CaptureOperation,PruneOptions}
 export type ResetResult = {
   readonly group:string
   readonly fromPos:string
@@ -64,7 +64,7 @@ export function event<const F extends Fields>(topic:string,owner:string,fields:F
   return Object.freeze({topic,owner,fields:schema,check})
 }
 export type Contract<F extends Fields=Fields>={readonly topic:string,readonly owner:string,readonly fields:Readonly<F>}
-type Source=Contract & {readonly table:string}
+type Source=Contract & {readonly table:string,readonly operation:CaptureOperation}
 type Payload<S extends Contract>={[K in keyof S['fields']]:Kind[S['fields'][K]]}
 type Handler<S extends Contract>=(data:Payload<S>,id:string)=>void|Promise<void>
 type Options={attempts?:number,delayMs?:number,signal?:AbortSignal}
@@ -181,8 +181,9 @@ function validate(s:Source){
 const sources=new WeakSet<Contract>()
 function isSource(s:Contract):s is Source{return sources.has(s)}
 function snapshot<F extends Fields>(input:Contract<F>){
-  if(!input||typeof input!=='object'||('table' in input&&!isSource(input)))throw fail('INVALID_SOURCE')
+  if(!input||typeof input!=='object')throw fail('INVALID_SOURCE')
   try{
+    if(('table' in input||'operation' in input)&&!isSource(input))throw fail('INVALID_SOURCE')
     const {topic,owner,fields}=input
     if(!fields||typeof fields!=='object'||Array.isArray(fields))throw fail('INVALID_SOURCE')
     const local=event(topic,owner,{...fields})
@@ -190,12 +191,21 @@ function snapshot<F extends Fields>(input:Contract<F>){
     return local
   }catch{throw fail('INVALID_SOURCE')}
 }
-export function onInsert<const F extends Fields>(table:string,definition:Contract<F>){
-  const s=Object.freeze({...snapshot(definition),table})
+function createSource<const F extends Fields>(operation:CaptureOperation,table:string,definition:Contract<F>){
+  const s=Object.freeze({...snapshot(definition),table,operation})
   validate(s)
   signature(s)
   sources.add(s)
   return s
+}
+export function onInsert<const F extends Fields>(table:string,definition:Contract<F>){
+  return createSource('insert',table,definition)
+}
+export function onUpdate<const F extends Fields>(table:string,definition:Contract<F>){
+  return createSource('update',table,definition)
+}
+export function onDelete<const F extends Fields>(table:string,definition:Contract<F>){
+  return createSource('delete',table,definition)
 }
 export function preview(s:Source){
   if(!sources.has(s))throw fail('INVALID_SOURCE')
@@ -266,7 +276,7 @@ export type EvolutionChecks={
   readonly nextSample?:SampleMap
 }
 export type EvolutionIssue={
-  readonly code:'TABLE_MISMATCH'|'TOPIC_MISMATCH'|'OWNER_MISMATCH'|'FIELD_REMOVED'|'FIELD_MISSING'|'TYPE_MISMATCH'|'UNIT_MISMATCH'|'EXAMPLE_MISMATCH'|'DEPLOY_ORDER'
+  readonly code:'TABLE_MISMATCH'|'TOPIC_MISMATCH'|'OWNER_MISMATCH'|'OPERATION_MISMATCH'|'FIELD_REMOVED'|'FIELD_MISSING'|'TYPE_MISMATCH'|'UNIT_MISMATCH'|'EXAMPLE_MISMATCH'|'DEPLOY_ORDER'
   readonly severity:'error'|'warning'
   readonly scope:'producer'|'consumer'
   readonly field?:string
@@ -326,13 +336,29 @@ function parseProducerFields(list:unknown):Record<string,FieldType>|null{
   return out
 }
 function parseSignature(raw:unknown,physical:boolean){
-  if(!Array.isArray(raw)||raw.length!==(physical?5:4)||raw[0]!==1)return null
-  const table=physical?raw[1]:undefined
-  const topic=raw[physical?2:1]
-  const owner=raw[physical?3:2]
-  const fields=parseProducerFields(raw[physical?4:3])
-  if((physical&&typeof table!=='string')||typeof topic!=='string'||typeof owner!=='string'||!fields)return null
-  return {table,topic,owner,fields}
+  if(!Array.isArray(raw))return null
+  const format=raw[0]
+  if(format===1){
+    if(raw.length!==(physical?5:4))return null
+    const table=physical?raw[1]:undefined
+    const topic=raw[physical?2:1]
+    const owner=raw[physical?3:2]
+    const fields=parseProducerFields(raw[physical?4:3])
+    if((physical&&typeof table!=='string')||typeof topic!=='string'||typeof owner!=='string'||!fields)return null
+    return {table,topic,owner,fields,operation:'insert' as CaptureOperation}
+  }
+  if(format===2){
+    if(raw.length!==(physical?6:5))return null
+    const table=physical?raw[1]:undefined
+    const topic=raw[physical?2:1]
+    const owner=raw[physical?3:2]
+    const fields=parseProducerFields(raw[physical?4:3])
+    const op=raw[raw.length-1]
+    if((physical&&typeof table!=='string')||typeof topic!=='string'||typeof owner!=='string'||!fields)return null
+    if(op!=='update'&&op!=='delete')return null
+    return {table,topic,owner,fields,operation:op as CaptureOperation}
+  }
+  return null
 }
 function projectPayload<S extends Contract>(
   raw:unknown,
@@ -375,7 +401,7 @@ export function checkEvolution(
   const currentSample=checkSampleMap(rawCurrentSample,'INVALID_SOURCE',cur.fields)
   const nextSample=checkSampleMap(rawNextSample,'INVALID_SOURCE',nxt.fields)
   const seenTeams=new Set<string>()
-  const parsedConsumers:{team:string,contract:ReturnType<typeof event>,units?:UnitMap,expected?:SampleMap}[]=[]
+  const parsedConsumers:{team:string,contract:ReturnType<typeof event>,units?:UnitMap,expected?:SampleMap,sourceOperation?:CaptureOperation}[]=[]
   for(const item of consumers){
     if(!plainRecord(item))throw fail('INVALID_CONSUMER')
     let rawTeam:unknown,rawUnits:unknown,rawExpected:unknown,rawContract:unknown
@@ -391,9 +417,10 @@ export function checkEvolution(
     seenTeams.add(team)
     const units=checkUnitsMap(rawUnits,'INVALID_CONSUMER')
     const expected=checkSampleMap(rawExpected,'INVALID_CONSUMER')
+    const sourceOperation=plainRecord(rawContract)&&isSource(rawContract as Contract)?(rawContract as Source).operation:undefined
     const contract=snapshot(rawContract as Contract)
     checkSampleMap(expected,'INVALID_CONSUMER',contract.fields)
-    parsedConsumers.push({team,contract,units,expected})
+    parsedConsumers.push({team,contract,units,expected,sourceOperation})
   }
   const issues:EvolutionIssue[]=[]
   const affected=(field:string)=>parsedConsumers.filter(c=>Object.hasOwn(c.contract.fields,field)).map(c=>c.team)
@@ -402,6 +429,10 @@ export function checkEvolution(
   if(isSource(current)&&isSource(next)&&current.table!==next.table){
     issues.push(Object.freeze({code:'TABLE_MISMATCH',severity:'error',scope:'producer',
       migration:'Crie um novo tópico para monitorar outra tabela física.'}))
+  }
+  if(isSource(current)&&isSource(next)&&current.operation!==next.operation){
+    issues.push(Object.freeze({code:'OPERATION_MISMATCH',severity:'error',scope:'producer',
+      migration:'Crie um novo tópico para capturar outra operação (INSERT, UPDATE ou DELETE).'}))
   }
   if(cur.topic!==nxt.topic){
     issues.push(Object.freeze({code:'TOPIC_MISMATCH',severity:'error',scope:'producer',
@@ -431,7 +462,11 @@ export function checkEvolution(
       }
     }
   }
-  for(const {team,contract:c,units,expected} of parsedConsumers){
+  for(const {team,contract:c,units,expected,sourceOperation} of parsedConsumers){
+    if(isSource(next)&&sourceOperation&&sourceOperation!==next.operation){
+      issues.push(Object.freeze({code:'OPERATION_MISMATCH',severity:'error',scope:'consumer',team,
+        migration:'Alinhe a operação declarada pelo consumidor à operação capturada pelo produtor.'}))
+    }
     if(c.topic!==nxt.topic){
       issues.push(Object.freeze({code:'TOPIC_MISMATCH',severity:'error',scope:'consumer',team,
         migration:'Alinhe o tópico declarado pelo consumidor ao do produtor.'}))
@@ -516,7 +551,7 @@ export function postgres(db:Client){
       try{raw=physical?JSON.parse(String(rows[0].signature)):rows[0].contract}
       catch{throw fail('CONTRACT_MISMATCH')}
       const parsed=parseSignature(raw,physical)
-      if(!parsed||parsed.topic!==s.topic||parsed.owner!==s.owner||(physical&&parsed.table!==s.table))
+      if(!parsed||parsed.topic!==s.topic||parsed.owner!==s.owner||(physical&&(parsed.table!==s.table||parsed.operation!==(s as Source).operation)))
         throw fail('CONTRACT_MISMATCH')
       for(const [field,kind] of Object.entries(s.fields)){
         if(!Object.hasOwn(parsed.fields,field)||parsed.fields[field]!==kind)throw fail('CONTRACT_MISMATCH')

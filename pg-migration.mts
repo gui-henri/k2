@@ -1,9 +1,16 @@
+export type CaptureOperation = 'insert'|'update'|'delete'
 type Source = {
   table:string
   topic:string
   owner:string
   fields:Readonly<Record<string,'number'|'string'|'boolean'|'bigint'|'numeric'>>
+  operation?:CaptureOperation
 }
+const operations = {
+  insert:{event:'insert',tgtype:5,record:'NEW'},
+  update:{event:'update',tgtype:17,record:'NEW'},
+  delete:{event:'delete',tgtype:9,record:'OLD'}
+} as const
 export type PruneOptions = {
   readonly keep?:number|bigint|string
   readonly before?:number|bigint|string
@@ -83,33 +90,82 @@ function columns(s:Pick<Source,'fields'>){
   return list.sort(([a],[b])=>a<b?-1:a>b?1:0)
 }
 
-function publicParts(s:Omit<Source,'table'>){
-  if(typeof s?.topic!=='string' || s.topic.length>48 || !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/.test(s.topic) ||
+function parseOperation(op:unknown):CaptureOperation {
+  if(op===undefined)return 'insert'
+  if(typeof op!=='string' || !Object.hasOwn(operations,op))throw fail('INVALID_SOURCE')
+  return op as CaptureOperation
+}
+
+function readBaseSource(input:Omit<Source,'table'> & {table?:string},withTable:boolean){
+  if(!input || typeof input!=='object' || Array.isArray(input))throw fail('INVALID_SOURCE')
+  let table:string|undefined,topic:string,owner:string,rawFields:Source['fields'],rawOperation:unknown
+  try{
+    if(withTable)table=input.table
+    topic=input.topic
+    owner=input.owner
+    rawFields=input.fields
+    if('operation' in input){
+      if(!Object.hasOwn(input,'operation') || !Object.prototype.propertyIsEnumerable.call(input,'operation')){
+        throw fail('INVALID_SOURCE')
+      }
+      rawOperation=input.operation
+    }
+  }catch{throw fail('INVALID_SOURCE')}
+  if(!rawFields || typeof rawFields!=='object' || Array.isArray(rawFields))throw fail('INVALID_SOURCE')
+  let fields:Source['fields']
+  try{fields={...rawFields}}catch{throw fail('INVALID_SOURCE')}
+  const operation=parseOperation(rawOperation)
+  return {table,topic,owner,fields,operation}
+}
+
+function publicParts(s:{topic:string,owner:string,fields:Source['fields'],operation:CaptureOperation}){
+  if(typeof s.topic!=='string' || s.topic.length>48 || !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/.test(s.topic) ||
     typeof s.owner!=='string' || !s.owner.trim() ||
     !s.fields || typeof s.fields!=='object' || Array.isArray(s.fields)){
     throw fail('INVALID_SOURCE')
   }
-  return [1,s.topic,s.owner,columns(s)] as const
+  const sorted=columns(s)
+  if(s.operation==='insert')return [1,s.topic,s.owner,sorted] as const
+  return [2,s.topic,s.owner,sorted,s.operation] as const
 }
 
 export function publicSignature(s:Omit<Source,'table'>):string {
-  return JSON.stringify(publicParts(s))
+  return JSON.stringify(publicParts(readBaseSource(s,false)))
+}
+
+function formatSignature(source:{table:string|undefined,topic:string,owner:string,fields:Source['fields'],operation:CaptureOperation}):string {
+  if(typeof source.table!=='string' || !identifier.test(source.table))throw fail('INVALID_SOURCE')
+  const parts=publicParts(source)
+  if(source.operation==='insert'){
+    const [format,topic,owner,fields]=parts
+    return JSON.stringify([format,source.table,topic,owner,fields])
+  }
+  const [format,topic,owner,fields,operation]=parts
+  return JSON.stringify([format,source.table,topic,owner,fields,operation])
 }
 
 export function signature(s:Source):string {
-  if(typeof s?.table!=='string' || !identifier.test(s.table))throw fail('INVALID_SOURCE')
-  const [format,topic,owner,fields]=publicParts(s)
-  return JSON.stringify([format,s.table,topic,owner,fields])
+  return formatSignature(readBaseSource(s,true))
 }
 
 function snapshotSource(input:Source){
-  const source = {table:input?.table,topic:input?.topic,owner:input?.owner,fields:{...input?.fields}}
-  const canonical = signature(source)
-  return {source,canonical,hex:toHex(canonical),channel:'k2_'+source.topic,schema:'"k2_'+source.topic+'"'}
+  const raw=readBaseSource(input,true)
+  const canonical=formatSignature(raw)
+  const source={table:raw.table as string,topic:raw.topic,owner:raw.owner,fields:raw.fields,operation:raw.operation}
+  return {
+    source,
+    operation:source.operation,
+    opMeta:operations[source.operation],
+    canonical,
+    hex:toHex(canonical),
+    channel:'k2_'+source.topic,
+    schema:'"k2_'+source.topic+'"'
+  }
 }
 
 function sourceParts(input:Source){
   const snap = snapshotSource(input)
+  const rec = snap.opMeta.record
   const table = 'public."'+snap.source.table+'"'
   const fields = columns(snap.source)
   const checks = fields.map(([name,kind])=>{
@@ -118,11 +174,11 @@ function sourceParts(input:Source){
   }).join(' or ')
   const projection = fields.map(([name,kind])=>
     kind==='bigint'||kind==='numeric'
-      ?"'"+name+"', (NEW.\""+name+"\")::pg_catalog.text"
-      :"'"+name+"', NEW.\""+name+"\""
+      ?"'"+name+"', ("+rec+".\""+name+"\")::pg_catalog.text"
+      :"'"+name+"', "+rec+".\""+name+"\""
   ).join(', ')
   const guards = fields.filter(([,kind])=>kind==='numeric').map(([name])=>
-    `      if (NEW."${name}")::pg_catalog.text in ('NaN','Infinity','-Infinity') then\n        raise exception using errcode='22P02', message='INVALID_NUMERIC';\n      end if;`
+    `      if (${rec}."${name}")::pg_catalog.text in ('NaN','Infinity','-Infinity') then\n        raise exception using errcode='22P02', message='INVALID_NUMERIC';\n      end if;`
   )
   const numericGuards = guards.length ? '\n'+guards.join('\n') : ''
   return {...snap,table,fields,checks,projection,numericGuards}
@@ -156,7 +212,7 @@ function resetsColumnsCheck(channel:string){
 // must never participate directly in either SQL or PL/pgSQL quoting.
 export function migration(input:Source):string {
   // Snapshot once so the names interpolated below are the names we validated.
-  const {hex,channel,schema,table,fields,checks,projection,numericGuards} = sourceParts(input)
+  const {opMeta,hex,channel,schema,table,fields,checks,projection,numericGuards} = sourceParts(input)
   return `set local search_path = pg_catalog, pg_temp;
 do $install$
 declare
@@ -183,7 +239,7 @@ begin
         and p.proname='capture' and p.prosecdef and p.proowner=n.nspowner
         and coalesce(p.proconfig,array[]::text[]) @> array['search_path=pg_catalog']
         and t.tgrelid=target and t.tgname='${channel}' and t.tgenabled in ('O','A')
-        and t.tgdeferrable and t.tginitdeferred and t.tgtype=5
+        and t.tgdeferrable and t.tginitdeferred and t.tgtype=${opMeta.tgtype}
     ) or ${sixTablesCheck(channel)}
       or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='${channel}' and c.relkind='r' and c.relrowsecurity
@@ -256,7 +312,7 @@ begin
     end;
     $capture$;
   revoke execute on function ${schema}.capture() from public;
-  create constraint trigger ${schema} after insert on ${table}
+  create constraint trigger ${schema} after ${opMeta.event} on ${table}
     deferrable initially deferred for each row execute function ${schema}.capture();
 end;
 $install$;`
@@ -335,7 +391,8 @@ $revoke$;`
 
 // Execute in a dedicated transaction to evolve an installed topic additively.
 export function evolution(input:Source):string {
-  const {hex,channel,schema,table,fields,checks,projection,numericGuards} = sourceParts(input)
+  const {operation,opMeta,hex,channel,schema,table,fields,checks,projection,numericGuards} = sourceParts(input)
+  const opCheck = operation==='insert' ? '' : '\n     or current_sig->5 is distinct from next_sig->5'
   return `set local search_path = pg_catalog, pg_temp;
 do $evolve$
 declare
@@ -382,7 +439,7 @@ begin
   if current_sig->0 is distinct from next_sig->0
      or current_sig->1 is distinct from next_sig->1
      or current_sig->2 is distinct from next_sig->2
-     or current_sig->3 is distinct from next_sig->3
+     or current_sig->3 is distinct from next_sig->3${opCheck}
      or exists(
        select 1 from pg_catalog.jsonb_array_elements(current_sig->4) cur(pair)
        where not exists(
@@ -398,7 +455,7 @@ begin
       join pg_trigger t on t.tgfoid=p.oid
     where n.nspname='${channel}' and p.proname='capture' and p.proowner=n.nspowner
       and t.tgrelid=target and t.tgname='${channel}' and t.tgenabled in ('O','A')
-      and t.tgdeferrable and t.tginitdeferred and t.tgtype=5
+      and t.tgdeferrable and t.tginitdeferred and t.tgtype=${opMeta.tgtype}
   ) then
     raise exception using errcode='K2003', message='SOURCE_CONFLICT';
   end if;

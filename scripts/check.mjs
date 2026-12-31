@@ -37,7 +37,7 @@ console.log('TypeScript', ts.version, 'OK');
 for (const file of ['engine.mjs','kit.mts','demo.mjs','impact.mjs','scripts/impact.mjs','replay.mjs','scripts/replay.mjs',
   'contracts.mjs','scripts/contracts.mjs','examples/contracts/safe/pagamentos/publish.mjs',
   'examples/recovery.mjs','scripts/recovery.mjs','scripts/verify-recovery.mjs','scripts/pilot.mjs','examples/pilot.mjs',
-  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/pg-reconnect-demo.mjs','examples/pg-types-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
+  'lab/store.mjs','lab/worker.mjs','scripts/delivery.mjs','journal.mjs','sdk.mts','postgres.mts','pg-migration.mts','examples/pg-demo.mjs','examples/pg-isolation-demo.mjs','examples/pg-evolution-demo.mjs','examples/pg-retention-demo.mjs','examples/pg-reset-demo.mjs','examples/pg-reconnect-demo.mjs','examples/pg-types-demo.mjs','examples/pg-mutations-demo.mjs','examples/orders.mts','examples/orders.mjs','scripts/events.mjs','examples/shop.mjs']) {
   const src = ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true);
   function lint(n) {
     if (file.endsWith('replay.mjs') || file.endsWith('recovery.mjs')) {
@@ -84,6 +84,23 @@ assert.equal(baseline.status,0,baseline.stderr);
 checkGo();
 
 for (const [file,from,to,label] of [
+  ["pg-migration.mts","update:{event:'update',tgtype:17,record:'NEW'}","update:{event:'update',tgtype:5,record:'NEW'}","usar tgtype=5 em update PG"],
+  ["pg-migration.mts","delete:{event:'delete',tgtype:9,record:'OLD'}","delete:{event:'delete',tgtype:17,record:'OLD'}","usar tgtype=17 em delete PG"],
+  ["pg-migration.mts","delete:{event:'delete',tgtype:9,record:'OLD'}","delete:{event:'delete',tgtype:9,record:'NEW'}","usar NEW em vez de OLD em delete PG"],
+  ["pg-migration.mts","update:{event:'update',tgtype:17,record:'NEW'}","update:{event:'update',tgtype:17,record:'OLD'}","usar OLD em vez de NEW em update PG"],
+  ["pg-migration.mts","update:{event:'update',tgtype:17,record:'NEW'}","update:{event:'insert',tgtype:17,record:'NEW'}","trocar evento SQL update para insert PG"],
+  ["pg-migration.mts","delete:{event:'delete',tgtype:9,record:'OLD'}","delete:{event:'update',tgtype:9,record:'OLD'}","trocar evento SQL delete para update PG"],
+  ["pg-migration.mts","if (${rec}.\"${name}\")::pg_catalog.text in ('NaN','Infinity','-Infinity')","if (NEW.\"${name}\")::pg_catalog.text in ('NaN','Infinity','-Infinity')","usar NEW na guarda numeric de delete PG"],
+  ["pg-migration.mts","const opCheck = operation==='insert' ? '' : '\\n     or current_sig->5 is distinct from next_sig->5'","const opCheck = ''","omitir checagem de operação (current_sig->5) em evolution PG"],
+  ["pg-migration.mts","if(typeof op!=='string' || !Object.hasOwn(operations,op))throw fail('INVALID_SOURCE')","if(typeof op!=='string')throw fail('INVALID_SOURCE')","ignorar validação de operação em parseOperation PG"],
+  ["pg-migration.mts","if(!Object.hasOwn(input,'operation') || !Object.prototype.propertyIsEnumerable.call(input,'operation'))","if(false)","aceitar operation herdada ou não-enumerável em readBaseSource PG"],
+  ["pg-migration.mts","return [2,s.topic,s.owner,sorted,s.operation] as const","return [1,s.topic,s.owner,sorted,s.operation] as const","emitir formato 1 para update/delete em publicParts PG"],
+  ["postgres.mts","if(('table' in input||'operation' in input)&&!isSource(input))throw fail('INVALID_SOURCE')","if('table' in input&&!isSource(input))throw fail('INVALID_SOURCE')","ignorar operation forjada em snapshot PG"],
+  ["postgres.mts","if(!input||typeof input!=='object')throw fail('INVALID_SOURCE')\n  try{\n    if(('table' in input||'operation' in input)&&!isSource(input))throw fail('INVALID_SOURCE')","if(!input||typeof input!=='object')throw fail('INVALID_SOURCE')\n  if(('table' in input||'operation' in input)&&!isSource(input))throw fail('INVALID_SOURCE')\n  try{","mover checagem de table/operation para fora do try/catch em snapshot PG"],
+  ["postgres.mts","if(op!=='update'&&op!=='delete')return null","if(typeof op!=='string')return null","aceitar operação inválida no formato 2 em parseSignature PG"],
+  ["postgres.mts","(physical&&(parsed.table!==s.table||parsed.operation!==(s as Source).operation))","(physical&&parsed.table!==s.table)","ignorar divergência de operação em confirmSource PG"],
+  ["postgres.mts","if(isSource(current)&&isSource(next)&&current.operation!==next.operation){","if(false){","ignorar OPERATION_MISMATCH do produtor em checkEvolution"],
+  ["postgres.mts","if(isSource(next)&&sourceOperation&&sourceOperation!==next.operation){","if(false){","ignorar OPERATION_MISMATCH do consumidor em checkEvolution"],
   ["pg-migration.mts","deferrable initially deferred for each row","deferrable initially immediate for each row","adiar trigger de captura PG"],
   ["pg-migration.mts","alter table ${schema}.progress enable row level security;","","desabilitar RLS em progress PG"],
   ["pg-migration.mts","alter table ${schema}.consumers enable row level security;","","desabilitar RLS em consumers PG"],
@@ -261,6 +278,7 @@ for (const [file,from,to,label] of [
       file==='journal.mjs' ? ['--test-name-pattern=confirma negócio'] :
       file === 'lab/store.mjs' ? ['--test-name-pattern=gravações|limita|cursores'] :
       file === 'lab/worker.mjs' ? ['--test-name-pattern=resposta perdida'] : [];
+    const mutationsPg = file==='postgres.mts' && /operation' in input|raw\.length!==\(physical\?6:5\)|op!=='update'&&op!=='delete'|parsed\.operation!==\(s as Source\)\.operation|current\.operation!==next\.operation|sourceOperation!==next\.operation/.test(from);
     const typesPg = file==='postgres.mts' && /MIN_INT8|MAX_INT8|isBigIntValue|isNumericValue|isFieldValue|fieldKinds|checkSampleMap|propertyIsEnumerable|Object\.getPrototypeOf\(value\)\n  return proto===Object\.prototype|snap\[key\]=value|expected\[field\],nextSample/.test(from);
     const reconnectPg = file==='postgres.mts' && /allowedReconnectKeys|maxDelayMs<initialDelayMs|proto!==Object\.prototype|catch\{throw fail\('INVALID_RECONNECT'\)\}|onReconnect!==undefined|Math\.min\(maxDelayMs|if\(!failed\)throw fail\('SESSION_LOST'\)|if\(listening\)await query\('\/\* k2:unlisten|k2:listen \*\/ LISTEN|ACK_UNKNOWN'&&invalid|if\(!recoverable\)throw err|await closeClient\(current\)|reconnect\.onReconnect\?\.\(|const rows=await query\(`\/\* k2:read|sleepAbortable\(waitMs|nextDb!==db&&!clients\.has|!isClient\(nextDb\)|nextDb===db\|\|clients\.has|invalid\.has\(nextDb\)/.test(from);
     const resetPg = file==='postgres.mts' && /K2006|K2007|reset_done|RESET_UNKNOWN|previewResetToFloor|resetToFloor/.test(from);
@@ -268,15 +286,16 @@ for (const [file,from,to,label] of [
     const retPg = file==='postgres.mts' && /r\.id!==null|order by e\.pos|k2:retention/.test(from);
     const isoPg = file==='postgres.mts' && /PERMISSION_DENIED|USAGE|accessFresh|\.contract/.test(from);
     const evoPg = file==='postgres.mts' && /producerFields|isFinite|projected\[key\]|confirmSource|current\.table|K2005|nxt\.fields|currentUnits|currentSample|cur\.fields/.test(from);
-    const testFiles = typesPg ? ['test/pg-types.test.mjs','test/pg-types-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs']
+    const testFiles = mutationsPg ? ['test/pg-mutations.test.mjs','test/pg-mutations-regressions.test.mjs']
+      : typesPg ? ['test/pg-types.test.mjs','test/pg-types-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs']
       : reconnectPg ? ['test/pg-reconnect.test.mjs','test/pg-reconnect-regressions.test.mjs']
       : resetPg ? ['test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs']
       : retGapPg ? ['test/pg-retention-regressions.test.mjs']
       : retPg ? ['test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs']
       : evoPg ? ['test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-types.test.mjs']
       : isoPg ? ['test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs']
-      : file==='postgres.mts' ? ['test/postgres.test.mjs','test/pg-evolution.test.mjs','test/pg-types.test.mjs']
-      : file==='pg-migration.mts' ? ['test/pg-migration.test.mjs','test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs','test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs','test/pg-types.test.mjs','test/pg-types-regressions.test.mjs']
+      : file==='postgres.mts' ? ['test/postgres.test.mjs','test/pg-evolution.test.mjs','test/pg-types.test.mjs','test/pg-mutations.test.mjs','test/pg-mutations-regressions.test.mjs']
+      : file==='pg-migration.mts' ? ['test/pg-migration.test.mjs','test/pg-isolation.test.mjs','test/pg-isolation-regressions.test.mjs','test/pg-evolution.test.mjs','test/pg-evolution-regressions.test.mjs','test/pg-retention.test.mjs','test/pg-retention-regressions.test.mjs','test/pg-reset.test.mjs','test/pg-reset-regressions.test.mjs','test/pg-types.test.mjs','test/pg-types-regressions.test.mjs','test/pg-mutations.test.mjs','test/pg-mutations-regressions.test.mjs']
       : ['test/'+target+'.test.mjs'];
     const mutant = run([...args.slice(0,-1),...filter,...testFiles],dir);
     const failures = mutant.stdout.split(/^not ok \d+ - /m).slice(1);
